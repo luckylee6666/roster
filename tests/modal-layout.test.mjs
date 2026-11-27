@@ -7,8 +7,7 @@ const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8
 const fixture = readFileSync(new URL('./modal-layout-fixture.html', import.meta.url), 'utf8');
 const ids = [
   'modal-overlay', 'proxy-overlay', 'orchestra-overlay', 'session-handoff-overlay',
-  'session-preview-overlay', 'usage-overlay', 'server-modal-overlay', 'server-list-overlay',
-  'scan-modal-overlay', 'companion-site-modal', 'context-modal-overlay', 'snippet-modal-overlay',
+  'session-preview-overlay', 'scan-modal-overlay', 'companion-site-modal', 'snippet-modal-overlay',
   'shared-memory-overlay', 'confirm-overlay', 'remote-overlay', 'conversation-file-preview',
   'conversation-assistant-overlay', 'conversation-create-overlay'
 ];
@@ -30,7 +29,7 @@ function overlayMarkup(id) {
 }
 
 test('common modal layout covers the application dialogs while preserving the file preview grid', () => {
-  assert.ok(ids.length >= 18);
+  assert.ok(ids.length >= 14);
   for (const id of ids) {
     const markup = overlayMarkup(id);
     const preview = id === 'conversation-file-preview';

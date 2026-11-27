@@ -15,14 +15,6 @@ import {
 } from './conversation-state.js';
 import { createConversationRunController } from './conversation-run-controller.js';
 import {
-  conversationUsageState,
-  GROK_USAGE_FRESH_MS,
-  grokUsageFreshRemainingMs,
-  usageCommandForAgent,
-  usageRefreshMaxAge,
-  USAGE_AGENTS,
-} from './usage-panel-utils.js';
-import {
   conversationSlashHelpText,
   inspectConversationSlash,
   mergeConversationSlashCommands,
@@ -465,7 +457,6 @@ export function installConversationMode({
     empty: document.getElementById('conversation-empty'),
     starters: document.getElementById('conversation-starter-list'),
     scrollBottom: document.getElementById('conversation-scroll-bottom'),
-    usage: document.getElementById('conversation-usage'),
     searchBar: document.getElementById('conversation-search-bar'),
     searchInput: document.getElementById('conversation-search-input'),
     searchCount: document.getElementById('conversation-search-count'),
@@ -538,9 +529,6 @@ export function installConversationMode({
   let projects = [];
   let snippets = [];
   let installedCliIds = null;
-  // Grok 的日志读取并非全平台可用；由后端 capability 明确放行。
-  // Claude/Codex 是安全默认值，避免 capability 未返回时误调 Grok。
-  let usageAgentIds = ['claude', 'codex'];
   let selectedProject = null;
   let pendingAttachments = [];
   // 正在异步读取（尚未落进待发送区）的图片数：并发粘贴/拖放的预检要把它们算上，
@@ -579,17 +567,6 @@ export function installConversationMode({
   let historyToolFilter = '';
   let sessionTitles = {};
   let renamingKey = '';
-  let usageText = '';
-  // 和模式表一样，额度必须带上它属于哪个助手：切换助手/续接历史都会换人，
-  // 不打归属就会把上一家的数字留在新助手的徽标旁边。
-  const EMPTY_USAGE = {
-    providerId: '', text: '', level: 'ok', peak: 0, reset: '', blocked: false, stale: false,
-  };
-  let usage = EMPTY_USAGE;
-  // 额度节流按助手各自记时：全局一个时间戳会让"刚查过 A"挡住"第一次看 B"。
-  let usageFetchedAt = {};
-  let usageRevision = 0;
-  let usageExpiryTimer = null;
   let deletingHistory = null;
   let resumeLatestOnHistory = false;
   let remoteUnlisten = null;
@@ -1687,10 +1664,7 @@ export function installConversationMode({
       : changeable
         ? `当前用 ${provider.label}，点击可换一个助手`
         : provider.label;
-    // 额度是这家助手的属性，挂在它身上就不会有"谁的额度"的歧义。
-    dom.assistantBadge.title = usage.text
-      ? `${base}\n额度：${usage.text}${usage.stale ? ' · 旧数据' : ''}${usage.reset ? ` · ${usage.reset}` : ''}`
-      : base;
+    dom.assistantBadge.title = base;
   }
 
   function providerConnectionLabel() {
@@ -2192,98 +2166,6 @@ export function installConversationMode({
     syncComposer();
   }
 
-  const USAGE_MIN_INTERVAL_MS = 3 * 60 * 1000;
-  // 要在按下发送之前就知道额度，三分钟前的数据不够新，聚焦输入框时用更短的窗口。
-  const USAGE_FRESH_INTERVAL_MS = 60 * 1000;
-
-  function renderUsage() {
-    if (!dom.usage) return;
-    // 归属对不上就当没有：宁可不显示，也不能把别家的数字挂在这家名下。
-    if (usage.providerId && usage.providerId !== currentProvider().id) {
-      usage = EMPTY_USAGE;
-      usageText = '';
-    }
-    dom.usage.hidden = !usageText;
-    if (!usageText) {
-      // 连文本一起清掉：隐藏着的陈旧数字一旦被重新显示就是错的。
-      dom.usage.textContent = '';
-      dom.usage.dataset.level = 'ok';
-      return;
-    }
-    // 平时安静；接近上限才需要被看见，这时补上重置时间。旧快照必须
-    // 明说，且 conversationUsageState 不会拿它触发“已用满”的实时告警。
-    dom.usage.dataset.level = usage.level;
-    const stale = usage.stale ? ' · 旧数据' : '';
-    const reset = usage.reset && (usage.level === 'danger' || usage.blocked) ? ` · ${usage.reset}` : '';
-    dom.usage.textContent = `${usageText}${stale}${reset}`;
-  }
-
-  function clearUsageExpiryTimer() {
-    if (usageExpiryTimer) clearTimeout(usageExpiryTimer);
-    usageExpiryTimer = null;
-  }
-
-  function expireGrokUsage(providerId) {
-    usageExpiryTimer = null;
-    if (destroyed || currentProvider().id !== providerId
-      || usage.providerId !== providerId || usage.stale || !usage.text) return;
-    usage = { ...usage, stale: true, level: 'ok', blocked: false, reset: '' };
-    renderUsage();
-    renderControls();
-    renderAssistantBadge();
-  }
-
-  function scheduleUsageExpiry(agent, payload) {
-    clearUsageExpiryTimer();
-    if (agent !== 'grok' || payload?.stale || !usage.text) return;
-    const remaining = grokUsageFreshRemainingMs(payload);
-    if (remaining <= 0) {
-      expireGrokUsage(agent);
-      return;
-    }
-    usageExpiryTimer = setTimeout(() => expireGrokUsage(agent), remaining);
-  }
-
-  // 只查当前助手自己的限流，且最快三分钟一次；查不到就安静地不显示。
-  async function refreshUsage({ force = false, maxAge = USAGE_MIN_INTERVAL_MS } = {}) {
-    const agent = currentProvider().id;
-    if (!usageAgentIds.includes(agent)) {
-      usageRevision += 1;
-      clearUsageExpiryTimer();
-      usage = EMPTY_USAGE;
-      usageText = '';
-      renderUsage();
-      renderControls();
-      renderAssistantBadge();
-      return;
-    }
-    const effectiveMaxAge = usageRefreshMaxAge(agent, maxAge);
-    if (!force && Date.now() - (usageFetchedAt[agent] || 0) < effectiveMaxAge) return;
-    const revision = ++usageRevision;
-    usageFetchedAt[agent] = Date.now();
-    try {
-      const payload = await invoke(usageCommandForAgent(agent));
-      if (destroyed || revision !== usageRevision) return;
-      usage = { ...conversationUsageState(agent, payload), providerId: agent };
-      if (agent === 'grok') {
-        const remaining = grokUsageFreshRemainingMs(payload);
-        usageFetchedAt[agent] = Date.now() - (GROK_USAGE_FRESH_MS - remaining);
-      }
-      // 紧挨着助手徽标显示，不必再重复一遍助手名字。
-      usageText = usage.text;
-      scheduleUsageExpiry(agent, payload);
-    } catch (_) {
-      if (revision !== usageRevision) return;
-      clearUsageExpiryTimer();
-      usage = EMPTY_USAGE;
-      usageText = '';
-    }
-    renderUsage();
-    // 额度还决定输入区那句提示和助手徽标的悬停说明，一并刷新。
-    renderControls();
-    renderAssistantBadge();
-  }
-
   function messageRowAt(index) {
     const message = state.messages[index];
     if (!message) return null;
@@ -2680,10 +2562,7 @@ export function installConversationMode({
     if (dom.composerHint) {
       dom.composerHint.textContent = !selectedProjectExists()
         ? '先选择一个项目'
-        : usage.blocked && !busy
-          // 额度打满时先说清楚，免得发出去才被 CLI 拒
-          ? `${currentProvider().label} 的${usage.window || '用量'}额度已用满${usage.reset ? `，${usage.reset}` : ''}`
-          : listenerError
+        : listenerError
           ? listenerError
           : installedCliIds === null
             ? '正在检查本机 CLI'
@@ -2725,7 +2604,6 @@ export function installConversationMode({
     renderMentionMenu();
     renderHandoffNote();
     renderApproval();
-    renderUsage();
     renderModePicker();
     renderControls();
     syncElapsedTimer();
@@ -2987,9 +2865,7 @@ export function installConversationMode({
       renderState();
       renderProjects();
       void refreshSlashCommands();
-      // 打开历史会连带换掉助手，模式表和额度都要按新助手重新取。
       void refreshModeOptions();
-      void refreshUsage({ force: true });
       await refreshHistory();
     } catch (error) {
       if (revision !== transcriptRevision) return;
@@ -3149,7 +3025,6 @@ export function installConversationMode({
     void refreshHistory();
     void refreshProjectContext();
     void refreshSlashCommands();
-    void refreshUsage();
     void refreshModeOptions();
     dom.composer?.focus();
     return true;
@@ -3211,7 +3086,6 @@ export function installConversationMode({
     void refreshHistory();
     void refreshSlashCommands();
     void refreshModeOptions();
-    void refreshUsage({ force: true });
     dom.composer?.focus();
   }
 
@@ -3244,8 +3118,6 @@ export function installConversationMode({
 
   function selectProvider(providerId) {
     if (isRunning() || !providerReady(providerId)) return;
-    clearUsageExpiryTimer();
-    usageText = '';
     const next = selectConversationProvider(state, providerId);
     if (next === state) return;
     state = next;
@@ -3253,7 +3125,6 @@ export function installConversationMode({
     renderState();
     void refreshHistory();
     void refreshSlashCommands();
-    void refreshUsage({ force: true });
     void refreshModeOptions();
     dom.composer?.focus();
   }
@@ -3786,7 +3657,6 @@ export function installConversationMode({
         renderState();
         void refreshModeOptions();
         void refreshSlashCommands();
-        void refreshUsage({ force: true });
       }
       renderProjects();
       notify?.(`手机发起：${project.name} · ${provider.label}`, 'info');
@@ -3953,7 +3823,6 @@ export function installConversationMode({
       renderProjects();
     }
     if (deleteAfterRun.delete(entry.projectId)) resetChat();
-    void refreshUsage({ force: true });
     announceFinishedRun(entry, finalState);
   }
 
@@ -4192,9 +4061,6 @@ export function installConversationMode({
       notify?.(`选择图片失败：${error?.message || error}`, 'error');
     }
   });
-  dom.composer?.addEventListener('focus', () => {
-    void refreshUsage({ maxAge: USAGE_FRESH_INTERVAL_MS });
-  });
   dom.composer?.addEventListener('input', () => {
     slashDismissed = false;
     mentionDismissed = false;
@@ -4410,16 +4276,7 @@ export function installConversationMode({
       persistSelection();
       renderState();
       void refreshSlashCommands();
-      void refreshUsage({ force: true });
       void refreshModeOptions();
-    },
-    setUsageAgentIds(ids) {
-      const supported = new Set((Array.isArray(ids) ? ids : []).map(String));
-      const next = USAGE_AGENTS.filter(agent => supported.has(agent));
-      if (next.length === usageAgentIds.length
-        && next.every((agent, index) => agent === usageAgentIds[index])) return;
-      usageAgentIds = next;
-      if (installedCliIds !== null) void refreshUsage({ force: true });
     },
     setSnippets(nextSnippets) {
       snippets = Array.isArray(nextSnippets) ? nextSnippets : [];
@@ -4440,7 +4297,6 @@ export function installConversationMode({
       remotePreparingRuns.forEach(cancelPreparingRemote);
       filePreviewRevision += 1;
       stopFilePreviewMedia();
-      clearUsageExpiryTimer();
       historyRevision += 1;
       transcriptRevision += 1;
       contextRevision += 1;

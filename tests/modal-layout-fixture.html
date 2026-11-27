@@ -25,7 +25,7 @@
     const view = params.get('view') === 'developer' ? 'developer' : 'conversation';
     const scale = params.get('scale') === 'standard' ? 'standard' : 'large';
     const theme = params.get('theme') === 'dark' ? 'dark' : 'light';
-    const requested = (params.get('panels') || 'snippet-modal-overlay,shared-memory-overlay,conversation-assistant-overlay,conversation-create-overlay,scan-modal-overlay,server-list-overlay,session-preview-overlay,conversation-file-preview,remote-overlay,proxy-overlay,orchestra-overlay,session-handoff-overlay,usage-overlay,server-modal-overlay,companion-site-modal,context-modal-overlay,confirm-overlay,modal-overlay').split(',').map((id) => id.trim());
+    const requested = (params.get('panels') || 'snippet-modal-overlay,shared-memory-overlay,conversation-assistant-overlay,conversation-create-overlay,scan-modal-overlay,session-preview-overlay,conversation-file-preview,remote-overlay,proxy-overlay,orchestra-overlay,session-handoff-overlay,companion-site-modal,confirm-overlay,modal-overlay').split(',').map((id) => id.trim());
     const frame = document.querySelector('#fixture-frame');
     frame.style.width = `${width}px`;
     frame.style.height = `${height}px`;

@@ -34,7 +34,6 @@ mod session_budget;
 mod session_titles;
 mod shared_memory;
 mod terminal_launch;
-mod usage;
 mod video_preview;
 
 /// 手机端远程服务监听端口（局域网）。
@@ -61,23 +60,6 @@ pub struct Project {
     pub created_at: String,
     #[serde(default, alias = "updated_at")]
     pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Server {
-    pub id: String,
-    pub name: String,
-    pub host: String,
-    #[serde(default)]
-    pub port: u16,
-    pub user: String,
-    #[serde(default)]
-    pub auth_type: String,
-    #[serde(default)]
-    pub note: String,
-    #[serde(default, alias = "created_at")]
-    pub created_at: String,
 }
 
 /// 片段的定时发送配置（前端定时器读它，到点把片段注入当前终端并回车）。
@@ -114,11 +96,9 @@ pub struct Snippet {
 #[derive(Debug, Serialize, Deserialize)]
 struct AppState {
     projects: Vec<Project>,
-    servers: Vec<Server>,
     #[serde(default)]
     snippets: Vec<Snippet>,
     data_path: PathBuf,
-    server_path: PathBuf,
     snippet_path: PathBuf,
 }
 
@@ -345,7 +325,6 @@ fn existing_data_files() -> Vec<(PathBuf, String)> {
     let f = |n: &str| data_dir().join(n);
     let pairs = [
         (f("projects.json"), "projects".to_string()),
-        (f("servers.json"), "servers".to_string()),
         (f("snippets.json"), "snippets".to_string()),
     ];
     pairs.into_iter().filter(|(p, _)| p.exists()).collect()
@@ -452,18 +431,13 @@ impl AppState {
         let data_path = data_dir.join("projects.json");
         let projects: Vec<Project> = load_json_or_backup(&data_path);
 
-        let server_path = data_dir.join("servers.json");
-        let servers = load_json_or_backup(&server_path);
-
         let snippet_path = data_dir.join("snippets.json");
         let snippets = load_json_or_backup(&snippet_path);
 
         Self {
             projects,
-            servers,
             snippets,
             data_path,
-            server_path,
             snippet_path,
         }
     }
@@ -473,15 +447,6 @@ impl AppState {
         backup_prev(&self.data_path, "projects");
         atomic_write(&self.data_path, data.as_bytes()).map_err(|e| {
             crate::log_error!("写 projects.json 失败：{e}");
-            e.to_string()
-        })
-    }
-
-    fn save_servers_value(&self, servers: &[Server]) -> Result<(), String> {
-        let data = serde_json::to_string_pretty(servers).map_err(|e| e.to_string())?;
-        backup_prev(&self.server_path, "servers");
-        atomic_write(&self.server_path, data.as_bytes()).map_err(|e| {
-            crate::log_error!("写 servers.json 失败：{e}");
             e.to_string()
         })
     }
@@ -520,8 +485,8 @@ fn add_project(
     local_path: String,
     remote_url: String,
     description: String,
-    machine: String,
-    server_id: String,
+    machine: Option<String>,
+    server_id: Option<String>,
     group: String,
 ) -> Result<Project, String> {
     let mut state = state.lock().map_err(|e| e.to_string())?;
@@ -533,8 +498,8 @@ fn add_project(
         local_path,
         remote_url,
         description,
-        machine,
-        server_id,
+        machine: machine.unwrap_or_default(),
+        server_id: server_id.unwrap_or_default(),
         group,
         created_at: now.clone(),
         updated_at: now,
@@ -558,8 +523,8 @@ fn update_project(
     local_path: String,
     remote_url: String,
     description: String,
-    machine: String,
-    server_id: String,
+    machine: Option<String>,
+    server_id: Option<String>,
     group: String,
 ) -> Result<Project, String> {
     let mut state = state.lock().map_err(|e| e.to_string())?;
@@ -571,16 +536,17 @@ fn update_project(
         .ok_or_else(|| "Project not found".to_string())?;
 
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let existing = &state.projects[index];
     let project = Project {
         id: id.clone(),
         name,
         local_path,
         remote_url,
         description,
-        machine,
-        server_id,
+        machine: machine.unwrap_or_else(|| existing.machine.clone()),
+        server_id: server_id.unwrap_or_else(|| existing.server_id.clone()),
         group,
-        created_at: state.projects[index].created_at.clone(),
+        created_at: existing.created_at.clone(),
         updated_at: now,
     };
 
@@ -615,136 +581,6 @@ fn rename_group(state: State<Mutex<AppState>>, old: String, new: String) -> Resu
     state.save_projects_value(&projects)?;
     state.projects = projects;
     Ok(())
-}
-
-#[tauri::command]
-fn export_excel(state: State<Mutex<AppState>>) -> Result<String, String> {
-    let state = state.lock().map_err(|e| e.to_string())?;
-
-    let file_path = rfd::FileDialog::new()
-        .set_title("导出Excel文件")
-        .set_file_name("vibe-coding-projects.xlsx")
-        .add_filter("Excel文件", &["xlsx"])
-        .save_file()
-        .ok_or_else(|| "未选择保存位置".to_string())?;
-
-    let mut workbook = rust_xlsxwriter::Workbook::new();
-    let worksheet = workbook.add_worksheet();
-
-    let header_format = rust_xlsxwriter::Format::new()
-        .set_bold()
-        .set_background_color(rust_xlsxwriter::Color::RGB(0x4472C4))
-        .set_font_color(rust_xlsxwriter::Color::White)
-        .set_border(rust_xlsxwriter::FormatBorder::Thin);
-
-    worksheet
-        .write_string_with_format(0, 0, "项目名称", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 1, "分组", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 2, "本地路径", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 3, "远端仓库", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 4, "项目描述", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 5, "运行环境", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 6, "服务器", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 7, "创建时间", &header_format)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .write_string_with_format(0, 8, "更新时间", &header_format)
-        .map_err(|e| e.to_string())?;
-
-    worksheet
-        .set_column_width(0, 20)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(1, 15)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(2, 40)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(3, 40)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(4, 30)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(5, 12)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(6, 15)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(7, 20)
-        .map_err(|e| e.to_string())?;
-    worksheet
-        .set_column_width(8, 20)
-        .map_err(|e| e.to_string())?;
-
-    let data_format =
-        rust_xlsxwriter::Format::new().set_border(rust_xlsxwriter::FormatBorder::Thin);
-
-    for (i, project) in state.projects.iter().enumerate() {
-        let row = (i + 1) as u32;
-        let server_name = if project.server_id.is_empty() {
-            String::new()
-        } else {
-            state
-                .servers
-                .iter()
-                .find(|s| s.id == project.server_id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default()
-        };
-        let machine_label = match project.machine.as_str() {
-            "local" => "本地电脑",
-            "server" => "服务器",
-            other => other,
-        };
-        worksheet
-            .write_string_with_format(row, 0, &project.name, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 1, &project.group, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 2, &project.local_path, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 3, &project.remote_url, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 4, &project.description, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 5, machine_label, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 6, &server_name, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 7, &project.created_at, &data_format)
-            .map_err(|e| e.to_string())?;
-        worksheet
-            .write_string_with_format(row, 8, &project.updated_at, &data_format)
-            .map_err(|e| e.to_string())?;
-    }
-
-    workbook.save(&file_path).map_err(|e| e.to_string())?;
-
-    Ok(file_path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -892,91 +728,6 @@ fn open_terminal(path: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         reap_in_background(child);
     }
-    Ok(())
-}
-
-#[tauri::command]
-fn get_servers(state: State<Mutex<AppState>>) -> Result<Vec<Server>, String> {
-    let state = state.lock().map_err(|e| e.to_string())?;
-    Ok(state.servers.clone())
-}
-
-#[tauri::command]
-fn add_server(
-    state: State<Mutex<AppState>>,
-    name: String,
-    host: String,
-    port: u16,
-    user: String,
-    auth_type: String,
-    note: String,
-) -> Result<Server, String> {
-    let mut state = state.lock().map_err(|e| e.to_string())?;
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let server = Server {
-        id: Uuid::new_v4().to_string(),
-        name,
-        host,
-        port,
-        user,
-        auth_type,
-        note,
-        created_at: now,
-    };
-    let mut servers = state.servers.clone();
-    servers.push(server.clone());
-    state.save_servers_value(&servers)?;
-    state.servers = servers;
-    Ok(server)
-}
-
-// Tauri IPC 直接按前端表单字段解包，保留具名参数可避免额外嵌套和协议变更。
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-fn update_server(
-    state: State<Mutex<AppState>>,
-    id: String,
-    name: String,
-    host: String,
-    port: u16,
-    user: String,
-    auth_type: String,
-    note: String,
-) -> Result<Server, String> {
-    let mut state = state.lock().map_err(|e| e.to_string())?;
-    let index = state
-        .servers
-        .iter()
-        .position(|s| s.id == id)
-        .ok_or_else(|| "Server not found".to_string())?;
-    let server = Server {
-        id: id.clone(),
-        name,
-        host,
-        port,
-        user,
-        auth_type,
-        note,
-        created_at: state.servers[index].created_at.clone(),
-    };
-    let mut servers = state.servers.clone();
-    servers[index] = server.clone();
-    state.save_servers_value(&servers)?;
-    state.servers = servers;
-    Ok(server)
-}
-
-#[tauri::command]
-fn delete_server(state: State<Mutex<AppState>>, id: String) -> Result<(), String> {
-    let mut state = state.lock().map_err(|e| e.to_string())?;
-    let count = state.projects.iter().filter(|p| p.server_id == id).count();
-    if count > 0 {
-        return Err(format!("有 {} 个项目引用了该服务器，请先修改项目", count));
-    }
-    let mut servers = state.servers.clone();
-    servers.retain(|s| s.id != id);
-    state.save_servers_value(&servers)?;
-    state.servers = servers;
     Ok(())
 }
 
@@ -2122,6 +1873,26 @@ fn context_window_from_settings(path: &std::path::Path) -> Option<u64> {
 }
 
 /// 读取 Claude Code 当前配置的上下文窗口。进程环境优先；项目本地/共享设置随后；
+fn claude_user_env_value(key: &str) -> Option<String> {
+    let non_empty = |value: String| {
+        let trimmed = value.trim().to_string();
+        (!trimmed.is_empty()).then_some(trimmed)
+    };
+    let config_dir = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .and_then(non_empty)
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))?;
+    let json = std::fs::read_to_string(config_dir.join("settings.json")).ok()?;
+    let settings: serde_json::Value = serde_json::from_str(&json).ok()?;
+    settings
+        .get("env")?
+        .get(key)?
+        .as_str()
+        .map(str::to_string)
+        .and_then(non_empty)
+}
+
 /// 最后读取用户设置。只读配置，不注入或覆盖用户已有的 statusLine。
 fn configured_context_window(cwd: &str) -> Option<u64> {
     if let Ok(value) = std::env::var(CONTEXT_WINDOW_ENV) {
@@ -2137,7 +1908,7 @@ fn configured_context_window(cwd: &str) -> Option<u64> {
         }
     }
 
-    usage::claude_user_env_value(CONTEXT_WINDOW_ENV)
+    claude_user_env_value(CONTEXT_WINDOW_ENV)
         .and_then(|value| parse_context_window_value(&value))
 }
 
@@ -3449,55 +3220,6 @@ fn terminal_remote_stop(state: State<TerminalState>) {
     crate::log_info!("手机远程服务已停止");
 }
 
-/// Codex 限流用量（ChatGPT 套餐窗口）：走本机 `codex app-server` 的
-/// `account/rateLimits/read`，普通查询带 60s 缓存，手动刷新可跳过。async +
-/// spawn_blocking，避免冻 UI。
-#[tauri::command]
-async fn codex_usage(force: Option<bool>) -> Result<usage::CodexUsage, String> {
-    tauri::async_runtime::spawn_blocking(move || usage::fetch_codex_usage(force.unwrap_or(false)))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Grok 订阅用量：由本机 Grok CLI 的 ACP billing 扩展实时查询；Roster 只投影
-/// 百分比/周期/订阅档位，不读取或转发 Grok 登录凭据。失败时后端可回退本地快照。
-#[tauri::command]
-async fn grok_usage(force: Option<bool>) -> Result<usage::GrokUsage, String> {
-    tauri::async_runtime::spawn_blocking(move || usage::fetch_grok_usage(force.unwrap_or(false)))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// OpenCode Go 订阅用量：读 OpenCode 自己的 auth.json 取 key，调用官方
-/// `/zen/go/v1/usage` 拿 5 小时/周/月三档百分比；不创建会话、不发模型请求。
-#[tauri::command]
-async fn opencode_usage(force: Option<bool>) -> Result<usage::OpencodeUsage, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        usage::fetch_opencode_usage(force.unwrap_or(false))
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-/// Command Code（`cmd`）订阅与额度：读它自己的 ~/.commandcode/auth.json 取 apiKey，
-/// 调官方 `/alpha/billing/credits`（5 小时 / 每周窗口 + 本期额度）与
-/// `/alpha/billing/subscriptions`（计划与计费周期）；不落盘、不打印 key。
-#[tauri::command]
-async fn commandcode_usage(force: Option<bool>) -> Result<usage::CommandCodeUsage, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        usage::fetch_commandcode_usage(force.unwrap_or(false))
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-/// 返回当前平台具备用量后端能力的来源。CLI 是否安装由另一条命令负责；Grok
-/// 通过跨平台的官方 ACP 查询，不再依赖 Unix 专属的安全日志读取能力。
-#[tauri::command]
-fn usage_supported_agents() -> Vec<&'static str> {
-    vec!["claude", "codex", "grok", "opencode", "cmd"]
-}
-
 /// 在普通用户对话工作台里启动一轮已登记 CLI。项目路径始终从后端保存的项目记录
 /// 读取，不接受前端自行传入 cwd、可执行文件或参数。
 #[tauri::command]
@@ -3726,16 +3448,6 @@ fn app_log(level: String, msg: String) {
     }
 }
 
-/// OAuth 限流用量（Claude 专属，同 /usage 数据源）：5h/7d 使用百分比 + 重置时间；
-/// 普通查询带 60s 缓存，手动刷新可跳过。
-#[tauri::command]
-async fn oauth_usage(force: Option<bool>) -> Result<usage::OAuthUsage, String> {
-    tauri::async_runtime::spawn_blocking(move || usage::fetch_oauth_usage(force.unwrap_or(false)))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// 刷新菜单栏托盘标题为「5h X% · 周 Y%」（OAuth 限流用量，走 60s 缓存）。
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -3900,14 +3612,9 @@ pub fn run() {
             update_project,
             delete_project,
             rename_group,
-            export_excel,
             open_folder,
             open_folder_dialog,
             open_terminal,
-            get_servers,
-            add_server,
-            update_server,
-            delete_server,
             scan_directory,
             open_pick_directory,
             list_dir,
@@ -3970,12 +3677,6 @@ pub fn run() {
             save_term_themes,
             pick_theme_image,
             load_theme_image,
-            oauth_usage,
-            codex_usage,
-            grok_usage,
-            opencode_usage,
-            commandcode_usage,
-            usage_supported_agents,
             conversation_chat_start,
             conversation_slash_list,
             conversation_model_list,
@@ -4056,16 +3757,6 @@ mod tests {
         // 100%，按模型推断出的 1M 算才是 64%。
         assert_eq!(context_percent(638_506, LEGACY_CONTEXT_WINDOW), 100);
         assert_eq!(context_percent(638_506, 1_000_000), 64);
-    }
-
-    #[test]
-    fn usage_capabilities_match_the_platform_backend() {
-        let agents = usage_supported_agents();
-        assert!(agents.contains(&"claude"));
-        assert!(agents.contains(&"codex"));
-        assert!(agents.contains(&"grok"));
-        assert!(agents.contains(&"opencode"));
-        assert!(agents.contains(&"cmd"));
     }
 
     #[test]
@@ -4265,10 +3956,8 @@ mod tests {
 
         let mut state = AppState {
             projects: vec![],
-            servers: vec![],
             snippets: vec![],
             data_path: data_path.clone(),
-            server_path: dir.join("servers.json"),
             snippet_path: dir.join("snippets.json"),
         };
 

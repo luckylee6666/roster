@@ -31,13 +31,11 @@ test('历史会话支持搜索、预览、删除，并与运行中标签对齐',
   assert.match(styles, /\.card-session-item\.is-running/);
 });
 
-test('项目卡片可一键打开 Claude Codex Grok 主从套装', () => {
-  assert.match(html, /function openProjectKit/);
-  assert.match(html, /DEFAULT_PROJECT_KIT/);
+test('项目卡片移除写死三家的开一套与重复的恢复现场按钮，保留灵活的开协作', () => {
+  assert.doesNotMatch(html, /class="action-btn kit-btn"/);
+  assert.doesNotMatch(html, /class="action-btn context-btn"/);
+  assert.match(html, /class="action-btn orchestra-btn-card"/);
   assert.match(html, /PROJECT_KIT_LAYOUT/);
-  assert.match(html, /class="action-btn kit-btn"/);
-  assert.match(html, /开一套/);
-  assert.match(styles, /\.card-session-kit/);
 });
 
 test('打开任一 CLI 先聚焦运行中标签，否则续接最近会话，没有历史才新开', () => {
@@ -46,6 +44,5 @@ test('打开任一 CLI 先聚焦运行中标签，否则续接最近会话，没
   assert.match(html, /isRailCliTool\(tool\)/);
   assert.match(html, /findRunningProjectTool\(listLiveTerminals\(\), p\.localPath, tool\)/);
   assert.match(html, /name: p\.name/);
-  assert.match(html, /forceNew \? \{ autoCmd: cliCommandName\(tool\) \} : launchCommandForProjectTool/);
   assert.match(html, /name: project\.name/);
 });

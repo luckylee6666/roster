@@ -219,7 +219,6 @@ const IDS = [
   'conversation-search-next',
   'conversation-search-close',
   'conversation-mention-menu',
-  'conversation-usage',
   'conversation-snippet-select',
   'conversation-snippet-picker',
   'conversation-compose-more',
@@ -263,7 +262,6 @@ function deferred() {
 function fixture({
   projects,
   installed = ['claude'],
-  usageAgents = ['claude', 'codex', 'grok'],
   focused = true,
   appView,
   history,
@@ -284,12 +282,6 @@ function fixture({
   let changedFiles = [{ status: 'M', path: 'src/a.js' }];
   let pickedImages = [];
   let slashLists = { models: [], efforts: [] };
-  let oauthUsage = { ok: true, fiveHour: { utilization: 32 }, sevenDay: { utilization: 7 } };
-  let grokUsage = {
-    ok: true,
-    plan: 'SuperGrok',
-    windows: [{ label: '7 天窗口', utilization: 18, resetsAt: '2026-09-08T12:00:00Z' }],
-  };
   const sessionTitles = {};
   let projectFiles = [
     { path: 'README.md', name: 'README.md', depth: 0 },
@@ -394,8 +386,6 @@ function fixture({
         else delete sessionTitles[`${payload.tool}:${payload.id}`];
         return { ...sessionTitles };
       }
-      if (command === 'oauth_usage') return oauthUsage;
-      if (command === 'grok_usage') return grokUsage;
       if (command === 'conversation_project_files') {
         return projectFiles.filter(file => file.path.toLowerCase().includes(String(payload.query || '').toLowerCase()));
       }
@@ -432,7 +422,6 @@ function fixture({
     onMemoryRead: (projectId,receipt) => memoryReads.push({projectId,receipt}),
   });
   controller.setProjects(projects);
-  controller.setUsageAgentIds(usageAgents);
   controller.setInstalledCliIds(installed);
   // Registered here so a failing assertion still clears the elapsed-time
   // interval; a leaked timer would hang the whole test run.
@@ -448,8 +437,6 @@ function fixture({
     setChanges: files => { changedFiles = files; },
     setPickedImages: paths => { pickedImages = paths; },
     setSlashLists: lists => { slashLists = { models: [], efforts: [], ...lists }; },
-    setUsage: payload => { oauthUsage = payload; },
-    setGrokUsage: payload => { grokUsage = payload; },
     setStartError: message => { startError = message; },
     holdModeReads: () => { modeGate = deferred(); },
     holdNextModeRead: () => { const gate = deferred(); modeReadQueue.push(gate); return gate; },
@@ -1870,90 +1857,6 @@ test('@ 会列出项目文件，选中后把相对路径插进输入框', async 
   assert.equal(menu.hidden, true, '没有 @ 时不弹');
 });
 
-test('侧栏显示 Claude/Grok 各自的限流用量，没有接口的助手则收起', async t => {
-  const fx = fixture({ projects: [project('a', '项目 A')], installed: ['claude', 'grok', 'agy'], t });
-  await flush();
-  const usage = fx.el('conversation-usage');
-
-  fx.pickAssistant('claude');
-  await flush();
-  assert.equal(usage.hidden, false);
-  assert.equal(usage.textContent, '5 小时 32% · 7 天 7%', '徽标就在旁边，不用再写一遍助手名');
-
-  fx.pickAssistant('grok');
-  await flush();
-  assert.equal(usage.hidden, false);
-  assert.equal(usage.textContent, '7 天 18%');
-  assert.equal(fx.invokes.filter(entry => entry.command === 'grok_usage').length, 1);
-
-  const usageCalls = () => fx.invokes.filter(entry => (
-    entry.command === 'oauth_usage'
-    || entry.command === 'codex_usage'
-    || entry.command === 'grok_usage'
-  )).length;
-  const beforeAgy = usageCalls();
-  fx.pickAssistant('agy');
-  await flush();
-  assert.equal(usage.hidden, true, '没有限流接口的助手就不显示');
-  assert.equal(usageCalls(), beforeAgy, '没有限流接口的助手不该发查询');
-});
-
-test('Grok 陈旧额度会明确标记，不能看起来像实时值', async t => {
-  const fx = fixture({ projects: [project('a', '项目 A')], installed: ['grok'], t });
-  await flush();
-  fx.pickAssistant('grok');
-  await flush();
-  fx.setGrokUsage({
-    ok: true,
-    stale: true,
-    windows: [{ label: '7 天窗口', utilization: 18, resetsAt: '2026-09-08T12:00:00Z' }],
-  });
-  await fx.send('让 Grok 刷新一轮');
-  const run = fx.startedRuns().pop();
-  fx.emit({ runId: run.runId, providerId: run.providerId, kind: 'completed', data: { status: 'completed' } });
-  await flush();
-  assert.equal(fx.el('conversation-usage').textContent, '7 天 18% · 旧数据');
-  assert.match(fx.el('conversation-assistant-badge').title, /旧数据/);
-});
-
-test('平台未提供 Grok 用量能力时，即使已安装 Grok 也不查询', async t => {
-  const fx = fixture({
-    projects: [project('a', '项目 A')],
-    installed: ['grok'],
-    usageAgents: ['claude', 'codex'],
-    t,
-  });
-  await flush();
-  fx.pickAssistant('grok');
-  await flush();
-  assert.equal(fx.el('conversation-usage').hidden, true);
-  assert.equal(fx.invokes.some(entry => entry.command === 'grok_usage'), false);
-});
-
-test('Grok 新鲜额度到期时主动解除实时告警，不等下一次聚焦', async t => {
-  const fx = fixture({ projects: [project('a', '项目 A')], installed: ['claude', 'grok'], t });
-  await flush();
-  fx.setGrokUsage({
-    ok: true,
-    ageMs: 59_980,
-    ageSecs: 59,
-    windows: [{
-      label: '7 天窗口',
-      utilization: 100,
-      resetsAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    }],
-  });
-  fx.pickAssistant('grok');
-  await flush();
-  assert.equal(fx.el('conversation-usage').dataset.level, 'blocked');
-  assert.match(fx.el('conversation-composer-hint').textContent, /额度已用满/);
-
-  await new Promise(resolve => setTimeout(resolve, 60));
-  assert.equal(fx.el('conversation-usage').textContent, '7 天 100% · 旧数据');
-  assert.equal(fx.el('conversation-usage').dataset.level, 'ok');
-  assert.doesNotMatch(fx.el('conversation-composer-hint').textContent, /额度已用满/);
-});
-
 test('失败后能一键把原消息和图片放回输入框，失败的空气泡不显示', async t => {
   const fx = fixture({ projects: [project('a', '项目 A')], t });
   await flush();
@@ -2629,106 +2532,6 @@ test('摘要不跟着异步列表变形状，只反映选过的值', async t => 
   await flush();
   assert.equal(summary.textContent, before, '列表到位不该改变摘要');
   assert.deepEqual(fx.tuningRows(), ['model', 'effort', 'mode'], '但面板里该有这三行');
-});
-
-test('额度接近上限才抢注意力，打满时发送前就说清楚', async t => {
-  const fx = fixture({ projects: [project('a', '项目 A')], installed: ['claude'], t });
-  await flush();
-  const usage = fx.el('conversation-usage');
-
-  fx.pickAssistant('claude');
-  await flush();
-  assert.equal(usage.dataset.level, 'ok');
-  assert.doesNotMatch(usage.textContent, /重置/, '平时不啰嗦重置时间');
-  assert.doesNotMatch(fx.el('conversation-composer-hint').textContent, /额度/);
-
-  // 打满：侧栏转红并带出重置时间，发送区提前说明
-  fx.setUsage({
-    ok: true,
-    fiveHour: { utilization: 100, resetsAt: new Date(Date.now() + 40 * 60000).toISOString() },
-    sevenDay: { utilization: 20 },
-  });
-  await fx.send('先跑一轮');
-  const run = fx.startedRuns().pop();
-  fx.emit({ runId: run.runId, providerId: run.providerId, kind: 'completed', data: { status: 'completed' } });
-  await flush();
-  assert.equal(usage.dataset.level, 'blocked');
-  assert.match(usage.textContent, /后重置/);
-  assert.match(
-    fx.el('conversation-composer-hint').textContent,
-    /5 小时额度已用满/,
-    '按下发送之前就该看见',
-  );
-  assert.match(fx.el('conversation-assistant-badge').title, /额度：/, '额度挂在助手身上');
-
-  // 刚查过就聚焦输入框不该再查一次：要新鲜，但不能变成轮询
-  const queries = fx.invokes.filter(entry => entry.command === 'oauth_usage').length;
-  fire(fx.el('conversation-composer'), 'focus');
-  await flush();
-  assert.equal(
-    fx.invokes.filter(entry => entry.command === 'oauth_usage').length,
-    queries,
-    '一分钟内重复聚焦不重复查询',
-  );
-});
-
-test('额度带助手归属，换到没有额度接口的助手立刻清掉', async t => {
-  const fx = fixture({ projects: [project('a', '项目 A')], installed: ['claude', 'agy'], t });
-  await flush();
-  const usage = fx.el('conversation-usage');
-
-  fx.pickAssistant('claude');
-  await flush();
-  assert.equal(usage.hidden, false);
-  assert.equal(usage.textContent, '5 小时 32% · 7 天 7%');
-
-  // agy 没有额度接口：绝不能把 Claude 的数字留在它的徽标旁
-  fx.pickAssistant('agy');
-  await flush();
-  assert.equal(usage.hidden, true, '换到没有额度接口的助手就该消失');
-  assert.equal(usage.textContent, '');
-  assert.doesNotMatch(fx.el('conversation-assistant-badge').title, /额度/);
-});
-
-test('切项目后自动续接换了助手，额度不能留着上一家的', async t => {
-  // 只有项目 B 有历史，这样项目 A 那边可以先挑 Claude
-  const history = path => (path.endsWith('/b')
-    ? { groups: [{ tool: 'grok', label: 'Grok', sessions: [{ id: 'g1', title: 'Grok 的会话', atMs: 500 }] }] }
-    : { groups: [] });
-  const fx = fixture({
-    projects: [project('a', '项目 A'), project('b', '项目 B')],
-    installed: ['claude', 'grok'],
-    history,
-    t,
-  });
-  await flush();
-  const usage = fx.el('conversation-usage');
-
-  fx.pickAssistant('claude');
-  await flush();
-  assert.equal(usage.textContent, '5 小时 32% · 7 天 7%', 'Claude 有额度');
-
-  // 切到另一个项目，最近一条历史是 Grok 的，会自动续接并换掉助手
-  fx.clickProject('b');
-  await flush();
-  assert.equal(fx.el('conversation-assistant-name').textContent, 'Grok');
-  assert.equal(usage.hidden, false, '自动续接 Grok 后应显示 Grok 自己的额度');
-  assert.equal(usage.textContent, '7 天 18%');
-});
-
-test('换助手的瞬间旧额度立刻消失，不等新请求回来', async t => {
-  const fx = fixture({ projects: [project('a', '项目 A')], installed: ['claude', 'codex'], t });
-  await flush();
-  const usage = fx.el('conversation-usage');
-
-  fx.pickAssistant('claude');
-  await flush();
-  assert.equal(usage.textContent, '5 小时 32% · 7 天 7%');
-
-  // 故意不 flush：Codex 的额度请求还在路上，这一瞬间绝不能还挂着 Claude 的数字
-  fx.pickAssistant('codex');
-  assert.equal(usage.hidden, true, '请求未回来时就该清空，而不是留着上一家的');
-  assert.equal(usage.textContent, '');
 });
 
 /** 在假 DOM 里按 class 找节点：断言"哪一层挂了哪个 class"用得上。 */

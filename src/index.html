@@ -81,7 +81,6 @@
               </span>
               <strong id="conversation-assistant-name">选择助手</strong>
             </button>
-            <span class="conversation-usage" id="conversation-usage" hidden aria-live="polite"></span>
             <button id="conversation-handoff" class="conversation-compact-action" type="button" title="让另一位助手接手这段对话" hidden>交接</button>
             <span class="conversation-run-status" id="conversation-status" data-status="idle" aria-live="polite">等待你的消息</span>
           </div>
@@ -257,24 +256,12 @@
               <span class="btn-label">代理</span>
               <span class="proxy-switch-dot" id="proxy-switch-dot" data-on="0" aria-hidden="true"></span>
             </button>
-            <button class="btn" id="server-manage-entry" type="button" title="服务器管理">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 01.9-2.7L5.737 5.1a3.375 3.375 0 012.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 01.9 2.7m0 0a3 3 0 01-3 3m0 3h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008zm-3 6h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008z"/>
-              </svg>
-              <span class="btn-label">服务器管理</span>
-            </button>
             <button class="btn" id="remote-entry" type="button" title="手机远程">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <rect x="7" y="2.5" width="10" height="19" rx="2.5"/>
                 <path d="M11 18.5h2"/>
               </svg>
               <span class="btn-label">手机远程</span>
-            </button>
-            <button class="btn" id="export-btn" type="button" title="导出 Excel">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/>
-              </svg>
-              <span class="btn-label">导出 Excel</span>
             </button>
             <button class="btn btn-primary" id="add-btn" type="button" title="新建项目">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -335,23 +322,6 @@
                 <label class="form-label">项目分组</label>
                 <input class="form-input" type="text" id="project-group" placeholder="如：前端、后端、工具" list="group-suggestions" />
                 <datalist id="group-suggestions"></datalist>
-              </div>
-              <div class="form-item">
-                <label class="form-label">运行环境 <span class="form-optional">（可选）</span></label>
-                <select class="form-select" id="project-machine">
-                  <option value="">暂不设置</option>
-                  <option value="local">本地电脑</option>
-                  <option value="server">服务器</option>
-                </select>
-              </div>
-              <div class="form-item" id="server-select-wrap" style="display:none;">
-                <label class="form-label required">选择服务器</label>
-                <div class="form-input-group">
-                  <select class="form-select" id="project-server">
-                    <option value="">请选择服务器</option>
-                  </select>
-                  <button type="button" class="btn btn-default" id="manage-server-btn">管理</button>
-                </div>
               </div>
               <div class="form-item">
                 <label class="form-label">项目描述</label>
@@ -493,106 +463,6 @@
       </div>
     </div>
 
-    <!-- 用量统计（Claude OAuth / Codex app-server / Grok billing snapshot） -->
-    <div class="modal-mask" id="usage-overlay">
-      <div class="modal-wrap">
-        <div class="modal">
-          <div class="modal-header">
-            <span class="modal-title">用量统计</span>
-            <button class="modal-x" id="usage-close">&times;</button>
-          </div>
-          <div class="modal-body">
-            <div class="usage-tabs" id="usage-tabs">
-              <button class="usage-tab" data-agent="claude" hidden>Claude</button>
-              <button class="usage-tab" data-agent="codex" hidden>Codex</button>
-              <button class="usage-tab" data-agent="grok" hidden>Grok</button>
-              <button class="usage-tab" data-agent="opencode" hidden>OpenCode</button>
-              <button class="usage-tab" data-agent="cmd" hidden>cmd</button>
-            </div>
-            <div class="usage-body" id="usage-body">
-              <div class="usage-loading">查询中…</div>
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn btn-default" id="usage-refresh">刷新</button>
-            <button class="btn btn-primary" id="usage-ok">知道了</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 服务器管理 Modal -->
-    <div class="modal-mask" id="server-modal-overlay">
-      <div class="modal-wrap">
-        <div class="modal">
-          <div class="modal-header">
-            <span class="modal-title" id="server-modal-title">添加服务器</span>
-            <button class="modal-x" id="server-modal-close">&times;</button>
-          </div>
-          <div class="modal-body">
-            <form id="server-form">
-              <input type="hidden" id="server-id" />
-              <div class="form-item">
-                <label class="form-label required">服务器名称</label>
-                <input class="form-input" type="text" id="server-name" required placeholder="如：生产机A" />
-              </div>
-              <div class="form-item">
-                <label class="form-label required">主机地址</label>
-                <input class="form-input" type="text" id="server-host" required placeholder="IP 或域名" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">SSH 端口</label>
-                <input class="form-input" type="number" id="server-port" placeholder="22" value="22" />
-              </div>
-              <div class="form-item">
-                <label class="form-label required">用户名</label>
-                <input class="form-input" type="text" id="server-user" required placeholder="root" />
-              </div>
-              <div class="form-item">
-                <label class="form-label required">登录方式</label>
-                <select class="form-select" id="server-auth-type" required>
-                  <option value="password">密码</option>
-                  <option value="key">秘钥</option>
-                </select>
-              </div>
-              <div class="form-item">
-                <label class="form-label">备注</label>
-                <input class="form-input" type="text" id="server-note" placeholder="可选" />
-              </div>
-            </form>
-          </div>
-          <div class="modal-footer">
-            <button class="btn btn-default" id="server-cancel-btn">取消</button>
-            <button class="btn btn-primary" id="server-submit-btn">确定</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 服务器列表管理 Modal -->
-    <div class="modal-mask" id="server-list-overlay">
-      <div class="modal-wrap">
-        <div class="modal modal-lg">
-          <div class="modal-header">
-            <span class="modal-title">服务器管理</span>
-            <button class="modal-x" id="server-list-close">&times;</button>
-          </div>
-          <div class="modal-body">
-            <div class="server-list-header">
-              <button class="btn btn-primary btn-sm" id="add-server-btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M12 4.5v15m7.5-7.5h-15"/>
-                </svg>
-                添加服务器
-              </button>
-            </div>
-            <div class="server-list" id="server-list"></div>
-            <div class="server-empty" id="server-empty">暂无服务器，点击上方按钮添加</div>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <!-- 扫描结果 Modal -->
     <div class="modal-mask" id="scan-modal-overlay">
       <div class="modal-wrap">
@@ -627,9 +497,6 @@
           </button>
           <button class="term-tool-btn" id="terminal-tree-btn" title="文件树">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5.25h7.5l1.5 2.25H21v11.25a.75.75 0 01-.75.75H3.75A.75.75 0 013 18.75z"/></svg>
-          </button>
-          <button class="term-tool-btn" id="terminal-usage-btn" title="用量统计">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1018 0 9 9 0 00-18 0z"/><path d="M12 7v5l3 2"/></svg>
           </button>
           <button class="term-tool-btn" id="terminal-bell-btn" title="会话提醒：AI 跑完/在等你时通知（点击开关）">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg>
@@ -929,26 +796,6 @@
               <button class="btn btn-primary" id="companion-site-submit" type="submit">添加并打开</button>
             </div>
           </form>
-        </div>
-      </div>
-    </div>
-
-    <!-- 项目"恢复现场" Modal -->
-    <div class="modal-mask" id="context-modal-overlay">
-      <div class="modal-wrap">
-        <div class="modal modal-lg">
-          <div class="modal-header">
-            <span class="modal-title" id="context-modal-title">恢复现场</span>
-            <button class="modal-x" id="context-modal-close">&times;</button>
-          </div>
-          <div class="modal-body" id="context-modal-body">
-            <div class="ctx-loading" id="context-loading">加载中…</div>
-            <div id="context-content" style="display:none;"></div>
-          </div>
-          <div class="modal-footer" id="context-footer" style="display:none;">
-            <button class="btn btn-default" id="context-open-terminal">打开终端</button>
-            <button class="btn btn-primary" id="context-open-claude">打开 Claude</button>
-          </div>
         </div>
       </div>
     </div>

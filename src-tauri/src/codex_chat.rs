@@ -1863,15 +1863,6 @@ fn run_protocol_inner(
                     reported_error = true;
                     break;
                 }
-                // Codex 每轮都会主动推一次限流数据。收下写进用量缓存，额度
-                // 就不用再另起一个 app-server 去问同样的问题。
-                if message.get("method").and_then(Value::as_str)
-                    == Some("account/rateLimits/updated")
-                {
-                    crate::usage::record_codex_rate_limits(
-                        message.get("params").unwrap_or(&Value::Null),
-                    );
-                }
                 let delta_item_id = agent_message_delta_item_id(&message);
                 if let Some((kind, data)) =
                     normalized_notification(&message, &cwd, &assistant_messages)

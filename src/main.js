@@ -13,7 +13,6 @@ import {
 } from './terminal-theme-utils.js';
 import { installThemePointer } from './terminal-theme-pointer.js';
 import { installTerminalCharacterTheme } from './terminal-theme-character.js';
-import { normalizeProjectMachine, projectMachineTag } from './project-form-utils.js';
 import { seedThemePresets } from './terminal-theme-presets.js';
 import { CLI_TOOLS, CLI_TOOL_IDS, cliDisplayLabel, installedCliTools, normalizeInstalledCliIds } from './cli-tools.js';
 import {
@@ -30,7 +29,6 @@ import {
 } from './session-restore-utils.js';
 import { sessionBudgetBadge, sessionBudgetBlocks } from './session-budget-utils.js';
 import {
-  DEFAULT_PROJECT_KIT,
   PROJECT_KIT_LAYOUT,
   createHistoryActionGate,
   createProjectSessionHistoryLoader,
@@ -64,14 +62,6 @@ import {
   sessionRailHiddenFromStorage,
   sessionRailViewLoading,
 } from './session-rail-utils.js';
-import {
-  commandCodeCredits,
-  selectUsageAgent,
-  shouldApplyUsageResult,
-  usageAgentsForInstalledClis,
-  usageCommandForAgent,
-  windowsFromUsagePayload,
-} from './usage-panel-utils.js';
 import {
   DEFAULT_ORCHESTRA_BRAIN,
   ORCHESTRA_GOAL_FILE,
@@ -174,13 +164,11 @@ window.addEventListener('unhandledrejection', e => {
 });
 
 let projects = [];
-let servers = [];
 let snippets = [];
 let currentEditId = null;
 let pendingConfirm = null;
 let pendingConfirmCancel = null;
 let activeGroup = 'all';
-let currentServerEditId = null;
 
 const $ = id => document.getElementById(id);
 
@@ -190,7 +178,6 @@ const el = {
   countAll: $('count-all'),
   search: $('search-input'),
   addBtn: $('add-btn'),
-  exportBtn: $('export-btn'),
   modal: $('modal-overlay'),
   modalTitle: $('modal-title'),
   modalClose: $('modal-close'),
@@ -199,10 +186,6 @@ const el = {
   name: $('project-name'),
   path: $('project-path'),
   url: $('project-url'),
-  machine: $('project-machine'),
-  serverSelectWrap: $('server-select-wrap'),
-  serverSelect: $('project-server'),
-  manageServerBtn: $('manage-server-btn'),
   group: $('project-group'),
   groupList: $('group-list'),
   groupSuggestions: $('group-suggestions'),
@@ -249,24 +232,6 @@ const el = {
   proxyCancel: $('proxy-modal-cancel'),
   proxySave: $('proxy-modal-save'),
   toasts: $('toast-container'),
-  serverModal: $('server-modal-overlay'),
-  serverModalTitle: $('server-modal-title'),
-  serverModalClose: $('server-modal-close'),
-  serverForm: $('server-form'),
-  serverId: $('server-id'),
-  serverName: $('server-name'),
-  serverHost: $('server-host'),
-  serverPort: $('server-port'),
-  serverUser: $('server-user'),
-  serverAuthType: $('server-auth-type'),
-  serverNote: $('server-note'),
-  serverCancelBtn: $('server-cancel-btn'),
-  serverSubmitBtn: $('server-submit-btn'),
-  serverListOverlay: $('server-list-overlay'),
-  serverListClose: $('server-list-close'),
-  addServerBtn: $('add-server-btn'),
-  serverList: $('server-list'),
-  serverEmpty: $('server-empty'),
   scanBtn: $('scan-btn'),
   scanModal: $('scan-modal-overlay'),
   scanModalTitle: $('scan-modal-title'),
@@ -300,7 +265,6 @@ async function init() {
   await load();
   bind();
   installApplicationSurfaces();
-  await refreshUsageCapabilities({ syncTabs: false });
   void refreshInstalledClis();
   void refreshProxyIndicator();
   try {
@@ -435,7 +399,6 @@ async function load() {
     try { legacyMemory = localStorage.getItem(PROJECT_MEMORY_UNIFY_STORAGE_KEY); } catch { legacyMemory = '{}'; }
     try { await invoke('shared_memory_initialize', sharedMemoryMigration(projects, legacyMemory)); }
     catch { msg('项目记忆暂不可用，其他功能可正常使用', 'info'); }
-    servers = await invoke('get_servers');
     try { snippets = await invoke('get_snippets'); } catch (_) { snippets = []; }
     renderGroups();
     render(projects);
@@ -605,38 +568,13 @@ function filterAndRender() {
   render(filtered);
 }
 
-function getServerName(serverId) {
-  const s = servers.find(x => x.id === serverId);
-  return s ? s.name : '';
-}
-
-function machineTagHtml(machine) {
-  const tag = projectMachineTag(machine);
-  return tag ? `<span class="tag ${tag.className}">${tag.label}</span>` : '';
-}
-
 let installedCliIds = null;
 let installedCliAt = 0;
 let installedCliProbeRevision = 0;
 let installedCliProbeRetries = 0;
 let installedCliRetryTimer = null;
-// Claude/Codex 的用量后端跨平台可用；Grok 只有后端明确声明支持时才开放。
-// 初值故意 fail closed，避免 Windows 启动探测完成前短暂出现必然失败的入口。
-let usageCapableAgentIds = ['claude', 'codex'];
 const INSTALLED_CLI_TTL_MS = 60_000;
 const INSTALLED_CLI_MAX_RETRIES = 2;
-
-async function refreshUsageCapabilities({ syncTabs = true } = {}) {
-  try {
-    const supported = await invoke('usage_supported_agents');
-    usageCapableAgentIds = usageAgentsForInstalledClis(supported);
-  } catch (_) {
-    usageCapableAgentIds = ['claude', 'codex'];
-  }
-  conversationController?.setUsageAgentIds(usageCapableAgentIds);
-  if (syncTabs) syncUsageTabs();
-  return usageCapableAgentIds;
-}
 
 function scheduleInstalledCliRetry() {
   clearTimeout(installedCliRetryTimer);
@@ -746,11 +684,10 @@ document.addEventListener('contextmenu', event => {
   openCliLaunchMenu(project, btn.dataset.cmd, event.clientX, event.clientY);
 });
 
-async function refreshInstalledClis({ force = false, syncUsageLoad = true } = {}) {
+async function refreshInstalledClis({ force = false } = {}) {
   if (!force && installedCliIds && Date.now() - installedCliAt < INSTALLED_CLI_TTL_MS) {
     paintCardCliRows();
     syncSessionHandoffButton();
-    syncUsageTabs({ loadOnChange: syncUsageLoad });
     conversationController?.setInstalledCliIds(installedCliIds);
     return installedCliIds;
   }
@@ -792,7 +729,6 @@ async function refreshInstalledClis({ force = false, syncUsageLoad = true } = {}
     installedCliAt = 0;
     paintCardCliRows();
     syncSessionHandoffButton();
-    syncUsageTabs({ loadOnChange: syncUsageLoad });
     conversationController?.setInstalledCliIds(installedCliIds);
     return installedCliIds;
   }
@@ -802,7 +738,6 @@ async function refreshInstalledClis({ force = false, syncUsageLoad = true } = {}
   installedCliAt = Date.now();
   paintCardCliRows();
   syncSessionHandoffButton();
-  syncUsageTabs({ loadOnChange: syncUsageLoad });
   conversationController?.setInstalledCliIds(installedCliIds);
   return installedCliIds;
 }
@@ -839,18 +774,8 @@ function render(list) {
             </div>` : ''}
           </div>
           ${p.description ? `<div class="card-desc">${esc(p.description)}</div>` : ''}
-          <div class="card-tags">
-            ${machineTagHtml(p.machine)}
-            ${p.machine === 'server' && p.serverId ? `<span class="tag tag-server">${esc(getServerName(p.serverId))}</span>` : ''}
-          </div>
         </div>
         <div class="card-actions">
-          <button class="action-btn context-btn" title="恢复现场（git/改动/CLAUDE.md）">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 106 5.3L3 8"/><path d="M12 7v5l3 2"/></svg>
-          </button>
-          <button class="action-btn kit-btn" title="开一套（Claude + Codex + Grok 主从）">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.2" y="4.2" width="10.2" height="15.6" rx="1.4"/><rect x="10.6" y="7.2" width="10.2" height="6.2" rx="1.2"/><rect x="10.6" y="14.4" width="10.2" height="5.4" rx="1.2"/></svg>
-          </button>
           <button class="action-btn orchestra-btn-card" title="开协作（一个大脑拆活，多个终端动手）">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="8" r="2.2"/><circle cx="17" cy="8" r="2.2"/><circle cx="12" cy="16.2" r="2.2"/><path d="M8.8 9.4l2.4 5.2M15.2 9.4l-2.4 5.2"/></svg>
           </button>
@@ -881,14 +806,6 @@ function render(list) {
     if (expandedProjectIds.has(id)) {
       void expandProjectSessions(p, card);
     }
-    card.querySelector('.context-btn').onclick = (ev) => {
-      ev.stopPropagation();
-      openContextModal(p);
-    };
-    card.querySelector('.kit-btn').onclick = (ev) => {
-      ev.stopPropagation();
-      void openProjectKit(p);
-    };
     card.querySelector('.orchestra-btn-card').onclick = (ev) => {
       ev.stopPropagation();
       void openOrchestraModal(p);
@@ -1038,7 +955,6 @@ function sessionToolbarHtml(query) {
     + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 21l-5.2-5.2m0 0A7.2 7.2 0 105.2 5.2a7.2 7.2 0 0010.6 10.6z"/></svg>`
     + `<input class="card-session-search" type="search" placeholder="搜索标题、预览、工具" value="${escAttr(query)}" />`
     + `</label>`
-    + `<button class="card-session-kit" type="button" title="同时打开 Claude、Codex、Grok 主从三窗">开一套</button>`
     + `<button class="card-session-orchestra" type="button" title="一个大脑拆活，多个终端动手">开协作</button>`
     + `</div>`;
 }
@@ -1076,10 +992,6 @@ function renderProjectSessions(card, history) {
     projectSessionQueries.set(projectId, nextSearch.value);
     renderProjectSessions(card, history);
   };
-  root.querySelector('.card-session-kit').onclick = (event) => {
-    event.stopPropagation();
-    if (project) void openProjectKit(project);
-  };
   root.querySelector('.card-session-orchestra').onclick = (event) => {
     event.stopPropagation();
     if (project) void openOrchestraModal(project);
@@ -1116,10 +1028,6 @@ async function expandProjectSessions(project, card) {
   }
   panel.innerHTML = sessionToolbarHtml(projectSessionQueries.get(project.id) || '')
     + '<div class="card-sessions-empty">加载历史会话…</div>';
-  panel.querySelector('.card-session-kit').onclick = (event) => {
-    event.stopPropagation();
-    void openProjectKit(project);
-  };
   panel.querySelector('.card-session-orchestra').onclick = (event) => {
     event.stopPropagation();
     void openOrchestraModal(project);
@@ -1137,10 +1045,6 @@ async function expandProjectSessions(project, card) {
     if (!expandedProjectIds.has(project.id)) return;
     panel.innerHTML = sessionToolbarHtml(projectSessionQueries.get(project.id) || '')
       + `<div class="card-sessions-empty">加载失败：${esc(error?.message || error)}</div>`;
-    panel.querySelector('.card-session-kit').onclick = (event) => {
-      event.stopPropagation();
-      void openProjectKit(project);
-    };
     panel.querySelector('.card-session-orchestra').onclick = (event) => {
       event.stopPropagation();
       void openOrchestraModal(project);
@@ -1358,19 +1262,6 @@ async function fetchProjectSessions(project) {
   return history;
 }
 
-function normalizeProjectTools(tools) {
-  const allowed = new Set(CLI_TOOL_IDS);
-  const seen = new Set();
-  const normalized = [];
-  for (const value of Array.isArray(tools) ? tools : []) {
-    const tool = normalizeCliToolName(value);
-    if (!allowed.has(tool) || seen.has(tool)) continue;
-    seen.add(tool);
-    normalized.push(tool);
-  }
-  return normalized;
-}
-
 function beginProjectToolOpening() {
   if (projectKitOpening) return null;
   const token = Symbol('project-tool-opening');
@@ -1382,69 +1273,9 @@ function releaseProjectToolOpening(token) {
   if (projectKitOpening === token) projectKitOpening = null;
 }
 
-async function launchProjectTools(project, selectedTools, { forceNew = false, createdIds = [] } = {}) {
-  let history = { groups: [] };
-  if (!forceNew) {
-    try {
-      history = await fetchProjectSessions(project);
-    } catch (_) {
-      history = { groups: [] };
-    }
-  }
-  const readyIds = [];
-  for (const tool of selectedTools) {
-    if (!forceNew) {
-      const existing = findRunningProjectTool(listLiveTerminals(), project.localPath, tool);
-      if (existing) {
-        readyIds.push(existing.id);
-        continue;
-      }
-    }
-    const launch = forceNew ? { autoCmd: cliCommandName(tool) } : launchCommandForProjectTool(tool, history.groups);
-    const autoCmd = launch.autoCmd || cliCommandName(tool);
-    const id = await createProjectToolSession(project, autoCmd);
-    createdIds.push(id);
-    const created = sessions.get(id);
-    if (created && created.status !== 'failed' && created.status !== 'exited') readyIds.push(id);
-  }
-  return readyIds;
-}
-
 async function createProjectToolSession(project, autoCmd, { initialPrompt = '' } = {}) {
   recordProjectActivity(project.id, autoCmd);
   return createSession({ cwd: project.localPath, name: project.name, autoCmd, initialPrompt });
-}
-
-async function openProjectTools(project, tools, { forceNew = false } = {}) {
-  if (!project?.localPath) {
-    msg('这个项目没有本地路径', 'info');
-    return [];
-  }
-  const selectedTools = normalizeProjectTools(tools);
-  if (!selectedTools.length) {
-    msg('没有可打开的终端', 'error');
-    return [];
-  }
-  const openingToken = beginProjectToolOpening();
-  if (!openingToken) return [];
-  try {
-    const ids = await launchProjectTools(project, selectedTools, { forceNew });
-    applyProjectKitLayout(ids);
-    refreshExpandedHistoryCards();
-    if (!ids.length) msg('没有成功打开的终端', 'error');
-    return ids;
-  } catch (error) {
-    msg('打开终端失败：' + (error?.message || error), 'error');
-    return [];
-  } finally {
-    releaseProjectToolOpening(openingToken);
-  }
-}
-
-async function openProjectKit(project, { forceNew = false } = {}) {
-  const ids = await openProjectTools(project, DEFAULT_PROJECT_KIT, { forceNew });
-  if (ids.length && !forceNew) msg('已打开 Claude + Codex + Grok 主从三窗', 'success');
-  return ids;
 }
 
 function activeSessionHandoffContext() {
@@ -2389,7 +2220,6 @@ function installUiScale() {
 function bind() {
   installUiScale();
   el.addBtn.onclick = () => openModal();
-  el.exportBtn.onclick = exportExcel;
   el.modalClose.onclick = closeModal;
   el.cancel.onclick = closeModal;
   el.modal.onclick = e => { if (e.target === el.modal) closeModal(); };
@@ -2441,8 +2271,6 @@ function bind() {
     if (e.key !== 'Escape') return;
     closeModal();
     closeDel();
-    closeServerModal();
-    closeServerList();
     closeThemeMenu();
     closeSnippetMenu();
     closeMemoryMenu();
@@ -2454,39 +2282,11 @@ function bind() {
     closeProxyModal();
   };
 
-  // 运行环境切换时显示/隐藏服务器选择
-  el.machine.onchange = () => {
-    el.serverSelectWrap.style.display = el.machine.value === 'server' ? '' : 'none';
-    if (el.machine.value === 'server') renderServerOptions();
-  };
-
-  // 服务器管理按钮
-  el.manageServerBtn.onclick = () => openServerList();
-
-  // 服务器弹窗事件
-  el.serverModalClose.onclick = closeServerModal;
-  el.serverCancelBtn.onclick = closeServerModal;
-  el.serverModal.onclick = e => { if (e.target === el.serverModal) closeServerModal(); };
-  el.serverForm.onsubmit = submitServer;
-  el.serverSubmitBtn.type = 'button';
-  el.serverSubmitBtn.onclick = () => submitServer(new Event('submit'));
-
-  // 服务器列表弹窗事件
-  el.serverListClose.onclick = closeServerList;
-  el.serverListOverlay.onclick = e => { if (e.target === el.serverListOverlay) closeServerList(); };
-  el.addServerBtn.onclick = () => { closeServerList(); openServerModal(); };
-
   el.proxyEntry.onclick = () => void openProxyModal();
   el.proxyClose.onclick = closeProxyModal;
   el.proxyCancel.onclick = closeProxyModal;
   el.proxyOverlay.onclick = e => { if (e.target === el.proxyOverlay) closeProxyModal(); };
   el.proxySave.onclick = () => void saveProxyModal();
-
-  // 侧边栏服务器管理入口
-  $('server-manage-entry').onclick = (e) => {
-    e.preventDefault();
-    openServerList();
-  };
 
   // 手机远程入口
   $('remote-entry').onclick = openRemote;
@@ -2547,11 +2347,6 @@ function bind() {
     closeSnippetMenu();
     closeMemoryMenu();
   });
-  // 恢复现场 Modal
-  $('context-modal-close').onclick = closeContextModal;
-  $('context-modal-overlay').onclick = e => { if (e.target === $('context-modal-overlay')) closeContextModal(); };
-  $('context-open-terminal').onclick = () => { const p = contextProject; if (p) { closeContextModal(); openTerminal(p, ''); } };
-  $('context-open-claude').onclick = () => { const p = contextProject; if (p) { closeContextModal(); openTerminal(p, 'claude'); } };
   // WebKit 偶尔会在应用切出再切回后留下“看似聚焦、实际不收键盘”的 xterm textarea。
   // 只在切出前焦点确实位于当前终端时恢复，避免抢走表单、弹窗和文件编辑器的焦点。
   let restoreTerminalFocus = false;
@@ -2577,18 +2372,6 @@ function bind() {
       void refreshInstalledClis({ force: true });
     }, 400); // 防抖：回到窗口稍候再扫
   });
-  termEl.usageBtn.onclick = openUsage;
-  $('usage-close').onclick = closeUsage;
-  $('usage-ok').onclick = closeUsage;
-  $('usage-refresh').onclick = () => { void refreshUsagePanel({ forceProbe: true }); };
-  document.querySelectorAll('.usage-tab').forEach(tab => {
-    tab.onclick = () => {
-      if (tab.hidden || tab.disabled || tab.classList.contains('active')) return;
-      if (!switchUsageTab(tab.dataset.agent)) return;
-      loadUsage();
-    };
-  });
-  $('usage-overlay').onclick = e => { if (e.target === $('usage-overlay')) closeUsage(); };
   termEl.themeBtn.onclick = (e) => {
     e.stopPropagation();
     (themeMenuOpening || termEl.themeMenu.classList.contains('active')) ? closeThemeMenu() : void openThemeMenu();
@@ -2729,20 +2512,11 @@ function openModal(p = null) {
     el.name.value = p.name;
     el.path.value = p.localPath;
     el.url.value = p.remoteUrl;
-    el.machine.value = p.machine;
     el.group.value = p.group || '';
     el.desc.value = p.description;
-    if (p.machine === 'server' && p.serverId) {
-      el.serverSelectWrap.style.display = '';
-      renderServerOptions();
-      el.serverSelect.value = p.serverId;
-    } else {
-      el.serverSelectWrap.style.display = 'none';
-    }
   } else {
     el.form.reset();
     el.id.value = '';
-    el.serverSelectWrap.style.display = 'none';
   }
   el.modal.classList.add('active');
   el.name.focus();
@@ -2864,22 +2638,15 @@ async function submit(e) {
     return;
   }
 
-  const projectMachine = normalizeProjectMachine(el.machine.value, el.serverSelect.value);
   const data = {
     name: el.name.value.trim(),
     localPath: el.path.value.trim(),
     remoteUrl: el.url.value.trim(),
-    machine: projectMachine.machine,
-    serverId: projectMachine.serverId,
     group: el.group.value.trim(),
     description: el.desc.value.trim(),
   };
   if (currentEditId) data.id = currentEditId;
 
-  if (data.machine === 'server' && !data.serverId) {
-    msg('请选择服务器', 'error');
-    return;
-  }
   if (submitting) return; // 防止 invoke 在途时重复点「确定」产生重复项目
   submitting = true;
 
@@ -2913,99 +2680,6 @@ async function doDelete() {
   } finally {
     closeDel();
   }
-}
-
-async function exportExcel() {
-  try {
-    await invoke('export_excel');
-    msg('导出成功', 'success');
-  } catch (e) {
-    if (e !== '未选择保存位置') msg('导出失败', 'error');
-  }
-}
-
-// ========== 服务器管理 ==========
-
-function renderServerOptions() {
-  el.serverSelect.innerHTML = '<option value="">请选择服务器</option>' +
-    servers.map(s => `<option value="${s.id}">${esc(s.name)} (${esc(s.host)})</option>`).join('');
-}
-
-function openServerModal(s = null) {
-  currentServerEditId = s ? s.id : null;
-  el.serverModalTitle.textContent = s ? '编辑服务器' : '添加服务器';
-  if (s) {
-    el.serverId.value = s.id;
-    el.serverName.value = s.name;
-    el.serverHost.value = s.host;
-    el.serverPort.value = s.port || 22;
-    el.serverUser.value = s.user;
-    el.serverAuthType.value = s.authType || 'password';
-    el.serverNote.value = s.note || '';
-  } else {
-    el.serverForm.reset();
-    el.serverId.value = '';
-    el.serverPort.value = '22';
-    el.serverAuthType.value = 'password';
-  }
-  el.serverModal.classList.add('active');
-  el.serverName.focus();
-}
-
-function closeServerModal() {
-  el.serverModal.classList.remove('active');
-  currentServerEditId = null;
-}
-
-let submittingServer = false;
-async function submitServer(e) {
-  e.preventDefault();
-  if (!el.serverForm.checkValidity()) {
-    el.serverForm.reportValidity();
-    return;
-  }
-  if (submittingServer) return; // 防重复点击产生重复服务器
-  submittingServer = true;
-
-  const data = {
-    name: el.serverName.value.trim(),
-    host: el.serverHost.value.trim(),
-    port: parseInt(el.serverPort.value) || 22,
-    user: el.serverUser.value.trim(),
-    authType: el.serverAuthType.value,
-    note: el.serverNote.value.trim(),
-  };
-  if (currentServerEditId) data.id = currentServerEditId;
-
-  try {
-    if (currentServerEditId) {
-      await invoke('update_server', data);
-      msg('服务器更新成功', 'success');
-    } else {
-      await invoke('add_server', data);
-      msg('服务器添加成功', 'success');
-    }
-    closeServerModal();
-    await load();
-    // 刷新服务器列表并重新打开，确保新数据可见
-    openServerList();
-    // 同步刷新项目表单中的服务器下拉（运行环境为服务器时）
-    if (el.machine.value === 'server') renderServerOptions();
-  } catch (e) {
-    console.error('服务器操作失败:', e);
-    msg('操作失败: ' + (e.message || e), 'error');
-  } finally {
-    submittingServer = false;
-  }
-}
-
-function openServerList() {
-  renderServerList();
-  el.serverListOverlay.classList.add('active');
-}
-
-function closeServerList() {
-  el.serverListOverlay.classList.remove('active');
 }
 
 // ===== 手机远程 =====
@@ -3069,264 +2743,6 @@ function closeRemote() {
   syncRemoteIndicators();
 }
 
-// ===== 用量统计 =====
-let usageAgent = '';
-const usageInflight = new Map();
-let usagePanelProbeRevision = 0;
-let usageRequestRevision = 0;
-let usagePanelRefreshing = false;
-let usageRefreshLabelTimer = null;
-
-async function openUsage() {
-  $('usage-overlay').classList.add('active');
-  await refreshUsagePanel({ resetSelection: true, forceProbe: false });
-}
-function closeUsage() {
-  usagePanelProbeRevision += 1;
-  usageRequestRevision += 1;
-  $('usage-overlay').classList.remove('active');
-}
-
-// 切 tab（不触发加载，仅改激活态）。
-function switchUsageTab(agent) {
-  if (!usageAgentsForInstalledClis(installedCliIds, usageCapableAgentIds).includes(agent)) return false;
-  usageRequestRevision += 1;
-  usageAgent = agent;
-  document.querySelectorAll('.usage-tab').forEach(t =>
-    t.classList.toggle('active', t.dataset.agent === agent));
-  setUsageRefreshStatus('idle');
-  return true;
-}
-
-function syncUsageTabs({ loadOnChange = false } = {}) {
-  const available = usageAgentsForInstalledClis(installedCliIds, usageCapableAgentIds);
-  const previous = usageAgent;
-  const body = $('usage-body');
-  usageAgent = selectUsageAgent(available, previous);
-  if (previous !== usageAgent) usageRequestRevision += 1;
-  document.querySelectorAll('.usage-tab').forEach(tab => {
-    const visible = available.includes(tab.dataset.agent);
-    tab.hidden = !visible;
-    tab.disabled = !visible;
-    tab.classList.toggle('active', visible && tab.dataset.agent === usageAgent);
-  });
-  if (previous !== usageAgent) setUsageRefreshStatus('idle');
-  if (!available.length && $('usage-overlay').classList.contains('active')) {
-    body.dataset.checking = 'false';
-    body.innerHTML = '<div class="usage-error">本机没有已安装且支持用量查询的 Claude、Codex、Grok、OpenCode 或 cmd</div>';
-  } else if (loadOnChange
-    && (previous !== usageAgent || body.dataset.checking === 'true')
-    && usageAgent
-    && $('usage-overlay').classList.contains('active')) {
-    body.dataset.checking = 'false';
-    void loadUsage();
-  }
-  return available;
-}
-
-function setUsageTabsChecking() {
-  usageRequestRevision += 1;
-  document.querySelectorAll('.usage-tab').forEach(tab => {
-    tab.hidden = true;
-    tab.disabled = true;
-    tab.classList.remove('active');
-  });
-  $('usage-body').dataset.checking = 'true';
-  $('usage-body').innerHTML = '<div class="usage-loading">正在检查本机 CLI…</div>';
-}
-
-function setUsageRefreshStatus(status) {
-  const button = $('usage-refresh');
-  clearTimeout(usageRefreshLabelTimer);
-  usageRefreshLabelTimer = null;
-  if (status === 'busy') {
-    button.disabled = true;
-    button.textContent = '刷新中…';
-    return;
-  }
-  button.disabled = false;
-  button.textContent = status === 'failed'
-      ? '刷新失败'
-      : status === 'done' ? '已刷新' : '刷新';
-  if (status !== 'idle') {
-    usageRefreshLabelTimer = setTimeout(() => {
-      button.textContent = '刷新';
-      usageRefreshLabelTimer = null;
-    }, 1200);
-  }
-}
-
-async function refreshUsagePanel({ resetSelection = false, forceProbe = false } = {}) {
-  if (forceProbe && usagePanelRefreshing) return;
-  if (forceProbe) {
-    usagePanelRefreshing = true;
-    setUsageRefreshStatus('busy');
-  }
-  const revision = ++usagePanelProbeRevision;
-  let completionStatus = 'done';
-  try {
-    if (resetSelection) usageAgent = '';
-    // 启动和窗口 focus 已维护 installedCliIds；普通打开直接复用，避免每次都把
-    // 已知 tab 隐藏后重新跑登录壳探测。只有首次结果尚未回来或用户手动刷新才检查。
-    if (!forceProbe && installedCliIds !== null) {
-      const available = syncUsageTabs();
-      $('usage-body').dataset.checking = 'false';
-      if (available.length) await loadUsage();
-      return;
-    }
-    setUsageTabsChecking();
-    const tasks = [refreshInstalledClis({ force: forceProbe, syncUsageLoad: false })];
-    if (forceProbe) tasks.push(refreshUsageCapabilities({ syncTabs: false }));
-    const [detected] = await Promise.all(tasks);
-    if (revision !== usagePanelProbeRevision
-      || !$('usage-overlay').classList.contains('active')
-      || detected === null) return;
-    const available = syncUsageTabs();
-    $('usage-body').dataset.checking = 'false';
-    if (available.length) {
-      const payload = await loadUsage({ forceRefresh: forceProbe });
-      if (forceProbe && (!payload?.ok || payload?.stale)) completionStatus = 'failed';
-    }
-  } finally {
-    if (forceProbe) {
-      usagePanelRefreshing = false;
-      setUsageRefreshStatus(completionStatus);
-    }
-  }
-}
-
-async function loadUsage({ forceRefresh = false } = {}) {
-  const agent = usageAgent;
-  const body = $('usage-body');
-  if (!usageAgentsForInstalledClis(installedCliIds, usageCapableAgentIds).includes(agent)) {
-    syncUsageTabs();
-    return;
-  }
-  body.dataset.checking = 'false';
-  const command = usageCommandForAgent(agent);
-  if (!command) {
-    body.innerHTML = '<div class="usage-error">当前助手没有可用的限流接口</div>';
-    return;
-  }
-  const requestRevision = ++usageRequestRevision;
-  body.innerHTML = '<div id="usage-oauth"><div class="usage-loading">查询用量…</div></div>';
-  const isCurrent = () => shouldApplyUsageResult({
-    requestRevision,
-    currentRevision: usageRequestRevision,
-    overlayOpen: $('usage-overlay').classList.contains('active'),
-    agent,
-    currentAgent: usageAgent,
-    installedIds: installedCliIds,
-    supportedIds: usageCapableAgentIds,
-  });
-  let pending = usageInflight.get(agent);
-  if (forceRefresh && pending) {
-    try { await pending; } catch (_) {}
-    if (!isCurrent()) return null;
-    if (usageInflight.get(agent) === pending) usageInflight.delete(agent);
-    pending = null;
-  }
-  if (!pending) {
-    pending = Promise.resolve().then(() => invoke(command, { force: forceRefresh }));
-    usageInflight.set(agent, pending);
-  }
-  try {
-    const o = await pending;
-    if (!isCurrent()) return null;
-    renderLimitUsage(o, windowsFromUsagePayload(agent, o), agent);
-    return o;
-  } catch (e) {
-    if (!isCurrent()) return null;
-    const el = document.getElementById('usage-oauth');
-    const msg = `查询失败：${String(e)}`;
-    if (el) el.innerHTML = `<div class="usage-error">${esc(msg)}</div>`;
-    else body.innerHTML = `<div class="usage-error">${esc(msg)}</div>`;
-    return null;
-  } finally {
-    if (usageInflight.get(agent) === pending) usageInflight.delete(agent);
-  }
-}
-
-function renderLimitUsage(o, windows, agent = usageAgent) {
-  const el = document.getElementById('usage-oauth');
-  if (!el) return;
-  if (!o || !o.ok) {
-    el.innerHTML = `<div class="usage-error">${esc((o && o.error) || '用量查询失败')}</div>`;
-    return;
-  }
-  const plan = o.plan ? ` · ${esc(o.plan)}` : '';
-  const age = `<span class="usage-age">${esc(fmtUsageAge(o.ageSecs))}</span>`;
-  const staleWarn = o.stale
-    ? `<div class="usage-stale-warn">⚠ 当前显示的是旧数据${o.error ? '：' + esc(o.error) : ''}</div>`
-    : '';
-  const rows = (windows || []).map(w => oauthRow(w.label, w)).join('');
-  const credits = creditsRow(o);
-  const title = agent === 'grok' || agent === 'cmd' ? '订阅用量' : '限流用量';
-  const emptyRow = o?.unlimited
-    ? '<div class="usage-weekly-empty">当前账号不限流</div>'
-    : '<div class="usage-weekly-empty">暂无限流窗口</div>';
-  el.innerHTML =
-    `<div class="usage-oauth-head">${title}${plan}${age}</div>` +
-    staleWarn +
-    (rows || credits ? rows + credits : emptyRow);
-}
-// Command Code 除限流窗口外还有本期额度余额；数字的取舍在
-// usage-panel-utils.commandCodeCredits 里（null / 负数一律不显示成假账）。
-function creditsRow(o) {
-  const credits = commandCodeCredits(o);
-  if (!credits) return '';
-  const { hasTotal, used, total, remaining, percent, periodEnd } = credits;
-  const cls = percent >= 90 ? 'danger' : percent >= 70 ? 'warn' : '';
-  const detail = hasTotal
-    ? `$${used.toFixed(2)} / $${total.toFixed(2)}` + (remaining !== null ? ` · 剩余 $${remaining.toFixed(2)}` : '')
-    : `剩余 $${remaining.toFixed(2)}`;
-  const period = periodEnd
-    ? `<div class="usage-oauth-reset">本期到 ${esc(periodEnd.slice(0, 10))} 结束</div>`
-    : '';
-  return `<div class="usage-oauth-row">` +
-    `<div class="usage-oauth-row-top"><span class="usage-oauth-label">本期额度</span>` +
-      (hasTotal ? `<span class="usage-oauth-pct ${cls}">${percent}%</span>` : '') + `</div>` +
-    (hasTotal
-      ? `<div class="usage-bar"><div class="usage-bar-fill ${cls}" style="width:${percent}%"></div></div>`
-      : '') +
-    `<div class="usage-oauth-reset">${esc(detail)}</div>` +
-    period +
-    `</div>`;
-}
-// 数据年龄文案（OAuth 限流用量底部"X 分钟前更新"）。
-function fmtUsageAge(secs) {
-  secs = Number(secs) || 0;
-  if (secs < 5) return '刚刚更新';
-  if (secs < 60) return `${secs} 秒前更新`;
-  const m = Math.floor(secs / 60);
-  if (m < 60) return `${m} 分钟前更新`;
-  const h = Math.floor(m / 60);
-  const rm = m % 60;
-  return `${h} 小时${rm ? ' ' + rm + ' 分' : ''}前更新`;
-}
-function oauthRow(label, w) {
-  w = w || {};
-  const pct = Math.max(0, Math.min(100, Math.round(w.utilization || 0)));
-  const cls = pct >= 90 ? 'danger' : pct >= 70 ? 'warn' : '';
-  const reset = w.resetsAt ? oauthResetLabel(w.resetsAt) : '';
-  return `<div class="usage-oauth-row">` +
-    `<div class="usage-oauth-row-top"><span class="usage-oauth-label">${esc(label)}</span>` +
-      `<span class="usage-oauth-pct ${cls}">${pct}%</span></div>` +
-    `<div class="usage-bar"><div class="usage-bar-fill ${cls}" style="width:${pct}%"></div></div>` +
-    (reset ? `<div class="usage-oauth-reset">${esc(reset)}</div>` : '') +
-    `</div>`;
-}
-function oauthResetLabel(iso) {
-  const t = Date.parse(iso);
-  if (isNaN(t)) return '';
-  const d = t - Date.now();
-  if (d <= 0) return '即将重置';
-  const h = Math.floor(d / 3600000), m = Math.floor((d % 3600000) / 60000);
-  if (h >= 24) return `${Math.floor(h / 24)} 天 ${h % 24} 小时后重置`;
-  if (h >= 1) return `${h} 小时 ${m} 分后重置`;
-  return `${m} 分后重置`;
-}
-
 function copyText(text) {
   // 去掉占位符（单个或多个破折号，如获取失败时的「——————」）后为空则不复制
   if (!text || !text.replace(/[—-]/g, '').trim()) return;
@@ -3334,52 +2750,6 @@ function copyText(text) {
     () => msg('已复制', 'success'),
     () => msg('复制失败', 'error')
   );
-}
-
-function renderServerList() {
-  if (!servers.length) {
-    el.serverList.style.display = 'none';
-    el.serverEmpty.style.display = '';
-    return;
-  }
-  el.serverEmpty.style.display = 'none';
-  el.serverList.style.display = '';
-
-  el.serverList.innerHTML = servers.map(s => `
-    <div class="server-card" data-id="${escAttr(s.id)}">
-      <div class="server-card-main">
-        <div class="server-card-name">${esc(s.name)}</div>
-        <div class="server-card-info">
-          <span>${esc(s.user)}@${esc(s.host)}:${s.port}</span>
-          <span class="tag ${s.authType === 'key' ? 'tag-local' : 'tag-ssh'}">${s.authType === 'key' ? '秘钥' : '密码'}</span>
-        </div>
-        ${s.note ? `<div class="server-card-note">${esc(s.note)}</div>` : ''}
-      </div>
-      <div class="server-card-actions">
-        <button class="action-btn edit-server-btn" title="编辑">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10"/></svg>
-        </button>
-        <button class="action-btn danger del-server-btn" title="删除">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>
-        </button>
-      </div>
-    </div>
-  `).join('');
-
-  el.serverList.querySelectorAll('.server-card').forEach(card => {
-    const id = card.dataset.id;
-    const s = servers.find(x => x.id === id);
-    if (!s) return;
-    card.querySelector('.edit-server-btn').onclick = () => { closeServerList(); openServerModal(s); };
-    card.querySelector('.del-server-btn').onclick = () => {
-      askConfirm('服务器', s.name, async () => {
-        await invoke('delete_server', { id: s.id });
-        msg('删除成功', 'success');
-        await load();
-        renderServerList();
-      });
-    };
-  });
 }
 
 // ========== 工具函数 ==========
@@ -3506,8 +2876,6 @@ async function importScanned() {
         name: p.name,
         localPath: p.path,
         remoteUrl: p.remoteUrl || '',
-        machine: 'local',
-        serverId: '',
         group: p.group || '',
         description: '',
       });
@@ -3539,7 +2907,6 @@ const termEl = {
   resize: $('terminal-resize'),
   newBtn: $('terminal-new-btn'),
   treeBtn: $('terminal-tree-btn'),
-  usageBtn: $('terminal-usage-btn'),
   bellBtn: $('terminal-bell-btn'),
   snippetBtn: $('terminal-snippet-btn'),
   handoffBtn: $('terminal-handoff-btn'),
@@ -4711,10 +4078,7 @@ async function refreshConversationProject({ projectId } = {}) {
   return { project, history, context };
 }
 
-// ===== 项目"恢复现场"：git 概览 + 最近提交 + 改动文件 + CLAUDE.md 摘要 =====
-let contextProject = null;
-
-// 记录某项目最近一次启动了哪个 CLI（恢复现场里显示"上次：claude · 2 小时前"）
+// 记录某项目最近一次启动了哪个 CLI
 function recordProjectActivity(projectId, cmd) {
   if (!projectId) return;
   try {
@@ -4737,99 +4101,6 @@ function relTimeFromMs(ms) {
   const h = Math.floor(m / 60);
   if (h < 24) return h + ' 小时前';
   return Math.floor(h / 24) + ' 天前';
-}
-function ctxStatusLabel(code) {
-  if (code === '??') return { t: '?', cls: 'untracked', name: '未追踪' };
-  if (code.includes('A')) return { t: 'A', cls: 'added', name: '新增' };
-  if (code.includes('D')) return { t: 'D', cls: 'deleted', name: '删除' };
-  if (code.includes('R')) return { t: 'R', cls: 'renamed', name: '重命名' };
-  if (code.includes('M')) return { t: 'M', cls: 'modified', name: '修改' };
-  return { t: code || '·', cls: 'modified', name: code };
-}
-
-async function openContextModal(p) {
-  contextProject = p;
-  $('context-modal-title').textContent = p.name + ' · 恢复现场';
-  $('context-loading').style.display = '';
-  $('context-loading').textContent = '加载中…';
-  $('context-content').style.display = 'none';
-  $('context-content').innerHTML = '';
-  $('context-footer').style.display = 'none';
-  $('context-modal-overlay').classList.add('active');
-  let ctx;
-  try {
-    ctx = await invoke('project_context', { path: p.localPath });
-  } catch (e) {
-    $('context-loading').textContent = '加载失败: ' + (e.message || e);
-    return;
-  }
-  if (contextProject !== p) return; // 期间切了别的项目，丢弃这次结果
-  renderContext(p, ctx);
-}
-function closeContextModal() {
-  $('context-modal-overlay').classList.remove('active');
-  contextProject = null;
-}
-
-function renderContext(p, ctx) {
-  $('context-loading').style.display = 'none';
-  const content = $('context-content');
-  content.style.display = '';
-  const act = getProjectActivity(p.id);
-  let html = '';
-
-  // 概览
-  html += '<div class="ctx-section"><div class="ctx-section-title">概览</div><div class="ctx-overview">';
-  html += `<span class="ctx-path" title="${escAttr(p.localPath)}">${esc(short(p.localPath))}</span>`;
-  if (!ctx.exists) {
-    html += '<span class="ctx-warn">⚠ 目录不存在</span>';
-  } else if (ctx.isRepo) {
-    html += `<span class="git-badge ${ctx.dirty ? 'is-dirty' : 'is-clean'}"><span class="git-branch">${esc(ctx.branch || '?')}</span>`;
-    if (ctx.changed) html += `<span class="git-m git-changed">●${ctx.changed}</span>`;
-    if (ctx.untracked) html += `<span class="git-m git-untracked">+${ctx.untracked}</span>`;
-    if (ctx.ahead) html += `<span class="git-m git-ahead">↑${ctx.ahead}</span>`;
-    if (ctx.behind) html += `<span class="git-m git-behind">↓${ctx.behind}</span>`;
-    if (!ctx.dirty && !ctx.ahead && !ctx.behind) html += '<span class="git-m git-ok">✓</span>';
-    html += '</span>';
-  } else {
-    html += '<span class="ctx-muted">非 git 仓库</span>';
-  }
-  if (act) html += `<span class="ctx-muted">上次：${act.cli ? esc(act.cli) + ' · ' : ''}${relTimeFromMs(act.at)}</span>`;
-  html += '</div></div>';
-
-  // 最近提交
-  if (ctx.commits && ctx.commits.length) {
-    html += '<div class="ctx-section"><div class="ctx-section-title">最近提交</div><div class="ctx-commits">';
-    ctx.commits.forEach(c => {
-      html += `<div class="ctx-commit"><span class="ctx-hash">${esc(c.hash)}</span><span class="ctx-subject" title="${escAttr(c.subject)}">${esc(c.subject)}</span><span class="ctx-rel">${esc(c.rel)}</span></div>`;
-    });
-    html += '</div></div>';
-  }
-
-  // 改动文件
-  if (ctx.files && ctx.files.length) {
-    html += `<div class="ctx-section"><div class="ctx-section-title">改动文件 ${ctx.changed + ctx.untracked}</div><div class="ctx-files">`;
-    ctx.files.forEach(f => {
-      const s = ctxStatusLabel(f.status);
-      html += `<div class="ctx-file"><span class="ctx-fstatus ctx-${s.cls}" title="${escAttr(s.name)}">${esc(s.t)}</span><span class="ctx-fpath" title="${escAttr(f.path)}">${esc(f.path)}</span></div>`;
-    });
-    if (ctx.filesMore) html += `<div class="ctx-files-more">还有 ${ctx.filesMore} 个未列出…</div>`;
-    html += '</div></div>';
-  } else if (ctx.isRepo && ctx.exists) {
-    html += '<div class="ctx-section"><div class="ctx-clean-note">工作区干净，无改动 ✓</div></div>';
-  }
-
-  html += '<div class="ctx-section"><div class="ctx-section-title">项目记忆</div>';
-  html += '<div class="ctx-overview"><span class="ctx-muted">默认识记不强制。可在终端「项目记忆」里打开「统一记忆到 Claude」。</span></div></div>';
-
-  // CLAUDE.md 摘要
-  if (ctx.claudeMd) {
-    html += '<div class="ctx-section"><div class="ctx-section-title">CLAUDE.md</div>';
-    html += `<pre class="ctx-claude">${esc(ctx.claudeMd)}</pre></div>`;
-  }
-
-  content.innerHTML = html;
-  $('context-footer').style.display = ctx.exists ? '' : 'none';
 }
 
 function b64ToBytes(b64) {
@@ -6748,6 +6019,7 @@ function finalizeSessionClose(id) {
     refreshSessionRailView();
   }
   syncSessionHandoffButton();
+  ensureActiveTabVisible();
   updateFabBadge();
   persistSessionLayout();
   if (historyCwd) reloadVisibleProjectSessionHistory(historyCwd);

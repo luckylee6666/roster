@@ -125,19 +125,11 @@ test('产品文档不再把已移除能力写成当前功能', async () => {
   }
 });
 
-test('额度显示在顶栏助手徽标旁，不再挂在侧栏底部', async () => {
+test('顶栏已移除限流额度小字，保持助手徽标与交接入口简洁', async () => {
   const html = await read('src/index.html');
-  const headerAt = html.indexOf('class="conversation-header"');
-  const headerEnd = html.indexOf('</header>', headerAt);
-  const header = html.slice(headerAt, headerEnd);
-  const sidebar = html.slice(html.indexOf('conversation-sidebar'), html.indexOf('conversation-main'));
-  // 额度是这家助手的属性，跟徽标是一组。
-  assert.match(header, /id="conversation-usage"/);
-  assert.ok(
-    header.indexOf('conversation-assistant-badge') < header.indexOf('conversation-usage'),
-    '额度紧跟在助手徽标之后',
-  );
-  assert.doesNotMatch(sidebar, /conversation-usage/);
+  assert.doesNotMatch(html, /id="conversation-usage"/);
+  assert.doesNotMatch(html, /id="usage-overlay"/);
+  assert.doesNotMatch(html, /id="terminal-usage-btn"/);
 });
 
 test('模型/强度/模式的入口紧挨发送按钮', async () => {
@@ -381,7 +373,7 @@ test('强制 CLI 探测会取消旧重试，避免旧请求覆盖已安装列表
   const main = await read('src/main.js');
   assert.match(
     main,
-    /async function refreshInstalledClis\(\{ force = false, syncUsageLoad = true \} = \{\}\) \{[\s\S]{0,800}if \(force && installedCliRetryTimer !== null\) \{[\s\S]{0,120}clearTimeout\(installedCliRetryTimer\);[\s\S]{0,120}installedCliRetryTimer = null;[\s\S]{0,180}const revision = \+\+installedCliProbeRevision;/,
+    /async function refreshInstalledClis\(\{ force = false \} = \{\}\) \{[\s\S]{0,800}if \(force && installedCliRetryTimer !== null\) \{[\s\S]{0,120}clearTimeout\(installedCliRetryTimer\);[\s\S]{0,120}installedCliRetryTimer = null;[\s\S]{0,180}const revision = \+\+installedCliProbeRevision;/,
   );
 });
 

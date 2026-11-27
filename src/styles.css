@@ -5216,79 +5216,6 @@ body {
   background: var(--chat-success); box-shadow: 0 0 0 3px var(--chat-success-glow);
 }
 
-/* ===== AI 用量面板 ===== */
-.usage-body { display: flex; flex-direction: column; gap: 14px; min-height: 120px; }
-.usage-loading { padding: 28px 0; text-align: center; color: var(--text-3); font-size: 13px; }
-.usage-error { padding: 18px; border-radius: var(--radius-md); background: var(--bg-2);
-  border: 1px solid var(--border); color: var(--text-2); font-size: 13px; line-height: 1.7; }
-.usage-error code { font-family: "JetBrains Mono", Menlo, monospace; font-size: 12px;
-  background: var(--bg-3); padding: 1px 5px; border-radius: 4px; color: var(--text-1); }
-.usage-node-needed { display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
-  padding: 16px; border-radius: var(--radius-md); background: var(--bg-1, var(--bg-2));
-  border: 1px dashed var(--border); }
-.usage-node-title { font-size: 13.5px; font-weight: 650; color: var(--text-1); }
-.usage-node-sub { font-size: 12.5px; color: var(--text-3); line-height: 1.7; }
-.usage-node-sub code { font-family: "JetBrains Mono", Menlo, monospace; font-size: 11.5px;
-  background: var(--bg-3); padding: 1px 5px; border-radius: 4px; color: var(--text-2); }
-.usage-node-needed .btn { margin-top: 2px; }
-
-/* 使用率进度条（OAuth 5h / 7d 限流用量） */
-.usage-bar { height: 6px; border-radius: 3px; background: rgba(0,0,0,0.06); overflow: hidden; }
-.usage-bar-fill { height: 100%; border-radius: 3px;
-  background: linear-gradient(90deg, var(--blue) 0%, var(--blue-hover) 100%); transition: width .4s ease; }
-.usage-bar-fill.warn { background: linear-gradient(90deg, var(--orange) 0%, #ffc53d 100%); }
-.usage-bar-fill.danger { background: linear-gradient(90deg, var(--red) 0%, #ff7875 100%); }
-
-/* OAuth 限流用量（5h / 7d） */
-.usage-oauth-head { font-size: 13px; font-weight: 650; color: var(--text-1); margin-bottom: 10px;
-  display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.usage-stale { font-size: 11px; font-weight: 400; color: var(--text-3); }
-.usage-age { font-size: 11px; font-weight: 400; color: var(--text-3); }
-.usage-stale-warn { font-size: 12px; color: #d48806; background: var(--orange-bg);
-  border: 1px solid var(--orange-border); border-radius: var(--radius-sm);
-  padding: 6px 10px; margin-bottom: 10px; line-height: 1.45; word-break: break-word; }
-.usage-oauth-row { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
-.usage-oauth-row:last-child { margin-bottom: 0; }
-.usage-oauth-row-top { display: flex; align-items: baseline; justify-content: space-between; }
-.usage-oauth-label { font-size: 12.5px; color: var(--text-2); }
-.usage-oauth-pct { font-size: 15px; font-weight: 700; color: var(--blue); }
-.usage-oauth-pct.warn { color: var(--orange); }
-.usage-oauth-pct.danger { color: var(--red); }
-.usage-oauth-reset { font-size: 11.5px; color: var(--text-3); }
-
-/* CLI 切换 tab（claude / codex / grok） */
-/* 五档之后标签不再等宽平分：等宽会把「Command Code」挤成两行。
-   改成按内容自适应（有空间时仍一起撑满），放不下就横向滚动兜底。 */
-.usage-tabs { display: flex; gap: 4px; padding: 3px; border-radius: var(--radius-md);
-  background: var(--bg-2); border: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
-.usage-tabs::-webkit-scrollbar { display: none; }
-.usage-tab { flex: 1 0 auto; padding: 6px 10px; border: none; background: transparent; cursor: pointer;
-  border-radius: calc(var(--radius-md) - 2px); font-size: 12.5px; font-weight: 600; color: var(--text-3);
-  white-space: nowrap; transition: background .15s ease, color .15s ease; }
-.usage-tab:hover { color: var(--text-1); }
-.usage-tab.active { background: var(--bg-1); color: var(--blue-active); box-shadow: var(--shadow-sm); }
-
-/* 周用量列表 */
-.usage-weekly { display: flex; flex-direction: column; gap: 8px; padding: 14px;
-  border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-1); }
-.usage-weekly-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.usage-weekly-head > span:first-child { font-size: 13px; font-weight: 650; color: var(--text-1); }
-.usage-weekly-total { font-size: 11.5px; color: var(--text-3);
-  font-family: "JetBrains Mono", Menlo, monospace; }
-.usage-weekly-empty { padding: 14px 0; text-align: center; font-size: 12px; color: var(--text-3); }
-.usage-week-row { display: grid; grid-template-columns: 64px 1fr auto; align-items: center; gap: 10px; }
-.usage-week-date { font-size: 11.5px; color: var(--text-3);
-  font-family: "JetBrains Mono", Menlo, monospace; }
-.usage-week-barwrap { position: relative; height: 18px; border-radius: 4px; background: var(--bg-2);
-  overflow: hidden; display: flex; align-items: center; }
-.usage-week-bar { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px;
-  background: linear-gradient(90deg, var(--blue) 0%, var(--blue-hover) 100%); opacity: 0.22;
-  transition: width .4s ease; }
-.usage-week-tok { position: relative; z-index: 1; padding: 0 8px; font-size: 11px; color: var(--text-2);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.usage-week-cost { font-size: 13px; font-weight: 650; color: var(--text-1);
-  font-family: "JetBrains Mono", Menlo, monospace; text-align: right; min-width: 56px; }
-
 @container term-head (max-width: 1060px) {
   .terminal-head-tools { gap: 2px; padding: 0 5px; }
   .terminal-head-tools .term-tool-btn { width: 26px; height: 26px; }
@@ -5992,31 +5919,6 @@ html[data-app-view="developer"] #conversation-surface {
 }
 
 .conversation-project-item .conversation-project-copy { flex: 1; }
-
-.conversation-usage {
-  /* 顶栏是 flex：min-width:0 让这一格能一路压到零宽，那时省略号都没有，
-     整条额度就凭空消失了（Codex 的多档字串长，就这么"没显示"过）。
-     给个下限，放不下也至少留一截带省略号的数字。 */
-  min-width: 4.5em;
-  flex: 0 1 auto;
-  overflow: hidden;
-  color: var(--chat-faint);
-  font-size: 11px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.conversation-usage[hidden] { display: none; }
-
-/* 平时是安静的灰字，只有接近上限才需要抢注意力 */
-.conversation-usage[data-level="warn"] { color: var(--chat-warn-ink); }
-
-.conversation-usage[data-level="danger"],
-.conversation-usage[data-level="blocked"] {
-  color: var(--chat-danger-ink);
-  font-weight: 560;
-}
 
 .conversation-theme-switch {
   display: flex;

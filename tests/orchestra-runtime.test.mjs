@@ -53,7 +53,7 @@ test('协作按单大脑和多 workers 新开并精确绑定本次终端', () =>
   assert.match(orchestraRuntime, /workers: selectedOrchestraWorkers\(\)/);
   assert.match(orchestraRuntime, /const participants = \[config\.brain, \.\.\.config\.workers\]/);
   assert.match(orchestraRuntime, /runOrchestraLaunchTransaction\(\{[\s\S]*?participants,[\s\S]*?create: tool => createProjectToolSession\(project, tool\)/);
-  assert.match(main, /async function launchProjectTools\(project, selectedTools,[\s\S]*?for \(const tool of selectedTools\)[\s\S]*?autoCmd/);
+  assert.match(main, /async function createProjectToolSession\(project, autoCmd/);
   assert.match(orchestraRuntime, /activeOrchestra\.sessionIds\?\.\[tool\] === id/);
   const sessionLookup = orchestraRuntime.slice(
     orchestraRuntime.indexOf('function orchestraSessionId'),

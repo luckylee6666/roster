@@ -16,7 +16,8 @@ test('顶栏不再放页面标题，窄宽度把次要按钮收成图标', () =>
   assert.match(styles, /\.search-wrap[\s\S]*?height:\s*32px/);
 
   assert.match(page, /id="proxy-settings-entry"[\s\S]*?<span class="btn-label">代理<\/span>/);
-  assert.match(page, /id="server-manage-entry"[\s\S]*?<span class="btn-label">服务器管理<\/span>/);
+  assert.doesNotMatch(page, /id="server-manage-entry"/);
+  assert.doesNotMatch(page, /id="export-btn"/);
   assert.match(page, /id="add-btn"[\s\S]*?<span class="btn-label btn-label-keep">新建项目<\/span>/);
   assert.match(page, /id="scan-btn"[\s\S]*?<span class="btn-label">扫描导入<\/span>/);
 });
