@@ -99,6 +99,7 @@ import {
 import { setFilePreviewLayerOpen } from './file-preview-layer.js';
 import { createProjectVideoPreview } from './video-preview.js';
 import { createTerminalInputBuffer } from './terminal-input-buffer.js';
+import { scrollOffsetForActiveTab, terminalTabsOverflowState } from './terminal-tabs-utils.js';
 import { nativeFileDropPoint } from './native-file-drop.js';
 import { installWorkspaceMode } from './workspace-mode.js';
 import { installAppShell } from './app-shell.js';
@@ -2714,6 +2715,7 @@ function bind() {
     closeTerminalLayoutMenu();
     closeFontMenu();
     applySessionRailHeight();
+    ensureActiveTabVisible();
     scheduleFitVisibleSessions();
   });
   renderTerminalPaneLayout();
@@ -3621,13 +3623,44 @@ const projectVideoPreview = createProjectVideoPreview({
 let workspaceController = null;
 let workspaceAutoMaximized = false;
 
+function syncTerminalTabsOverflow() {
+  if (!termEl.tabs) return;
+  const state = terminalTabsOverflowState({
+    scrollLeft: termEl.tabs.scrollLeft,
+    clientWidth: termEl.tabs.clientWidth,
+    scrollWidth: termEl.tabs.scrollWidth,
+  });
+  if (state === 'none') delete termEl.tabs.dataset.overflow;
+  else termEl.tabs.dataset.overflow = state;
+}
+
+function ensureActiveTabVisible(sessionId = activeSession) {
+  if (!termEl.tabs) return;
+  const s = sessionId ? sessions.get(sessionId) : null;
+  if (s?.tabEl) {
+    const nextScroll = scrollOffsetForActiveTab({
+      containerScrollLeft: termEl.tabs.scrollLeft,
+      containerClientWidth: termEl.tabs.clientWidth,
+      containerScrollWidth: termEl.tabs.scrollWidth,
+      tabOffsetLeft: s.tabEl.offsetLeft,
+      tabOffsetWidth: s.tabEl.offsetWidth,
+    });
+    if (Math.abs(termEl.tabs.scrollLeft - nextScroll) > 0.5) {
+      termEl.tabs.scrollLeft = nextScroll;
+    }
+  }
+  syncTerminalTabsOverflow();
+}
+
 // 标签一屏放不下时横向滚动查看；触控板本来能横滑，这里让鼠标竖向滚轮也能滚
 termEl.tabs.addEventListener('wheel', (ev) => {
   if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
   if (termEl.tabs.scrollWidth <= termEl.tabs.clientWidth) return;
   ev.preventDefault();
   termEl.tabs.scrollLeft += ev.deltaY;
+  syncTerminalTabsOverflow();
 }, { passive: false });
+termEl.tabs.addEventListener('scroll', syncTerminalTabsOverflow, { passive: true });
 
 // 主题资源路径集中定义，预设、DIY 和旧数据迁移共用，避免路径更新遗漏。
 const SAKURA_BACKGROUND = 'assets/term-bg-sakura-v2.png';
@@ -6368,6 +6401,7 @@ async function updateContextBadges() {
       }
     } catch (_) { ctxEl.style.display = 'none'; }
   }
+  ensureActiveTabVisible();
 }
 function ensureCtxPoll() {
   if (ctxPollTimer) return;
@@ -6397,6 +6431,7 @@ async function updateBranchBadges() {
       el.style.display = 'none';
     }
   }
+  ensureActiveTabVisible();
 }
 
 function flushTerminalResize(id, session) {
@@ -6524,6 +6559,7 @@ function renderTerminalPaneLayout() {
     option.classList.toggle('active', selected);
     option.setAttribute('aria-checked', selected ? 'true' : 'false');
   });
+  ensureActiveTabVisible();
   scheduleFitVisibleSessions();
 }
 
@@ -6586,9 +6622,10 @@ function activateSession(id, force = false, onActivated = null) {
   else refreshSessionRailView();
   renderTerminalPaneLayout();
   syncSessionHandoffButton();
-  // 标签栏可横向滚动：激活的标签可能在可视区外，滚进来
-  s.tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // 标签栏可横向滚动：激活的标签可能在可视区外，带呼吸边距滚进来并更新溢出遮罩
+  ensureActiveTabVisible(id);
   requestAnimationFrame(() => {
+    ensureActiveTabVisible(id);
     fitSession(id);
     s.term.focus();
   });

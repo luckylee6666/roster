@@ -2647,6 +2647,7 @@ body {
   background: linear-gradient(180deg, #232936, #1d222c);
   border-bottom: 1px solid #2b313d;
   flex-shrink: 0;
+  container: term-head / inline-size;
   /* 抬高整个头栏的层叠上下文：图片主题的 backdrop-filter 会把主题菜单困在头栏层里，
      被后面透明的终端区盖住（看得见点不着）——头栏整体压过 main 区的定位元素 */
   position: relative;
@@ -2658,25 +2659,41 @@ body {
   align-items: stretch;
   flex: 1;
   min-width: 0;
+  height: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
+  /* 禁止 scrollbar-width: thin：macOS WKWebView 会忽略 ::-webkit-scrollbar 并画出 ~11px 原生黑滚动槽，把标签压扁 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  scroll-padding-inline: 10px;
 }
 
 .terminal-tabs::-webkit-scrollbar {
-  height: 3px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
-.terminal-tabs::-webkit-scrollbar-thumb {
-  background: #3a4150;
-  border-radius: 3px;
+.terminal-tabs[data-overflow="left"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+}
+
+.terminal-tabs[data-overflow="right"] {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+}
+
+.terminal-tabs[data-overflow="both"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
 }
 
 .term-tab {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+  gap: 6px;
+  padding: 0 10px;
   min-width: 120px;
   max-width: 420px;
   /* 不许被挤压：标签多时靠容器横向滚动，名字不被徽标挤没 */
@@ -4427,7 +4444,6 @@ body {
   color: var(--image-active-text);
   box-shadow: inset 0 2px 0 var(--image-accent);
 }
-.terminal-dock.has-bg .terminal-tabs::-webkit-scrollbar-thumb { background: var(--image-scroll-thumb); }
 .terminal-dock.has-bg .term-tool-btn { color: var(--image-tool); }
 .terminal-dock.has-bg .term-tool-btn:hover { background: var(--image-hover-bg); color: var(--image-hover-text); }
 .terminal-dock.has-bg .term-tool-btn.active { background: var(--image-tool-active-bg); color: var(--image-tool-active-text); }
@@ -5272,6 +5288,14 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .usage-week-cost { font-size: 13px; font-weight: 650; color: var(--text-1);
   font-family: "JetBrains Mono", Menlo, monospace; text-align: right; min-width: 56px; }
+
+@container term-head (max-width: 1060px) {
+  .terminal-head-tools { gap: 2px; padding: 0 5px; }
+  .terminal-head-tools .term-tool-btn { width: 26px; height: 26px; }
+  .workspace-mode-btn span,
+  .workspace-mode-chevron { display: none; }
+  .workspace-mode-btn { width: 26px; height: 26px; padding: 0; justify-content: center; }
+}
 
 @media (max-width: 900px) {
   .terminal-head-tools { gap: 2px; padding: 0 5px; }
