@@ -19,6 +19,7 @@ mod applog;
 mod cli_detect;
 mod codex_chat;
 mod conversation_chat;
+mod conversation_diff;
 mod conversation_media;
 mod conversation_modes;
 mod conversation_slash;
@@ -2219,6 +2220,24 @@ async fn read_conversation_project_media(
     .map_err(|error| error.to_string())?
 }
 
+/// 对话工作台读取已保存项目内的只读 Git Diff：只接受项目 ID 与项目内相对路径。
+#[tauri::command]
+async fn read_conversation_git_diff(
+    app_state: State<'_, Mutex<AppState>>,
+    project_id: String,
+    path: String,
+) -> Result<conversation_diff::ConversationFileDiff, String> {
+    let root = {
+        let state = app_state.lock().map_err(|error| error.to_string())?;
+        saved_project_path(&state.projects, &project_id)?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        conversation_diff::read_project_git_diff(&root, &path)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// 对话正文里的本地文件链接：路径只能落在已保存项目或该项目对应的 Claude
 /// 记忆目录中，并通过已打开目录句柄逐级校验后有界读取。只返回只读预览内容。
 #[tauri::command]
@@ -3653,6 +3672,7 @@ pub fn run() {
             preview_session_handoff,
             preview_conversation_transcript,
             read_conversation_project_media,
+            read_conversation_git_diff,
             read_conversation_link_file,
             conversation_project_files,
             conversation_mode_list,

@@ -81,6 +81,7 @@
               </span>
               <strong id="conversation-assistant-name">选择助手</strong>
             </button>
+            <button id="conversation-open-terminal" class="conversation-compact-action" type="button" title="切到开发模式并在终端里打开或续接当前会话" hidden>终端继续</button>
             <button id="conversation-handoff" class="conversation-compact-action" type="button" title="让另一位助手接手这段对话" hidden>交接</button>
             <span class="conversation-run-status" id="conversation-status" data-status="idle" aria-live="polite">等待你的消息</span>
           </div>
@@ -120,6 +121,8 @@
             </div>
           </div>
           <div class="conversation-composer-box">
+            <div class="conversation-queue-bar" id="conversation-queue-bar" hidden aria-live="polite"></div>
+            <div class="conversation-review-notes" id="conversation-review-notes" hidden aria-label="代码审阅批注"></div>
             <div class="conversation-attachments" id="conversation-attachments" hidden aria-label="待发送图片"></div>
             <textarea id="conversation-composer" rows="1" maxlength="65536" data-max-utf8-bytes="65536"
                       placeholder="描述你想完成的事情…" aria-label="给 AI 助手的消息"
@@ -508,6 +511,10 @@
                   title="把当前 CLI 最新会话交给其他 CLI" aria-label="交接会话"
                   aria-controls="session-handoff-overlay" aria-expanded="false" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h11M12 4l3 3-3 3M20 17H9M12 14l-3 3 3 3"/><path d="M4 7v4M20 13v4"/></svg>
+          </button>
+          <button class="term-tool-btn" id="terminal-open-chat-btn" type="button"
+                  title="在对话工作台中打开当前项目会话" aria-label="在对话打开" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 8h10a3 3 0 013 3v3a3 3 0 01-3 3h-4l-4 3v-3H7a3 3 0 01-3-3v-3a3 3 0 013-3z"/><path d="M9.5 12.5h5"/></svg>
           </button>
           <button class="term-tool-btn" id="terminal-memory-btn" type="button"
                   title="项目共享记忆：查看、编辑和恢复项目资料" aria-label="项目共享记忆" aria-haspopup="dialog" aria-expanded="false">
@@ -974,6 +981,7 @@
           <div class="conversation-file-preview-meta" id="conversation-file-preview-path"></div>
           <div class="conversation-file-preview-body" id="conversation-file-preview-body" tabindex="0"></div>
           <div class="modal-footer">
+            <button class="btn btn-default" id="conversation-file-preview-switch" type="button" hidden>查看完整文件</button>
             <button class="btn btn-primary" id="conversation-file-preview-ok" type="button">关闭</button>
           </div>
         </div>

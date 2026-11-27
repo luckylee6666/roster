@@ -306,6 +306,7 @@ function installApplicationSurfaces() {
     loadHistory: loadProjectSessionHistory,
     invalidateHistory: invalidateProjectSessionHistory,
     onOpenFolder: openConversationProjectFolder,
+    onOpenInTerminal: openConversationInTerminal,
     onRefreshProject: refreshConversationProject,
     onManageSnippets: openSnippetModal,
     onProjectPreference: id => sharedMemoryController?.setProject(projects.find(p => p.id === id)),
@@ -1293,6 +1294,14 @@ function sessionHandoffTargets(sourceTool) {
 }
 
 function syncSessionHandoffButton() {
+  const activeEntry = activeSession ? sessions.get(activeSession) : null;
+  const activeProject = activeEntry ? findProjectByCwd(activeEntry.cwd) : null;
+  if (termEl?.openChatBtn) {
+    termEl.openChatBtn.disabled = !activeProject;
+    termEl.openChatBtn.title = activeProject
+      ? `在对话工作台打开「${activeProject.name}」`
+      : '请先选择属于已保存项目的终端标签';
+  }
   if (!termEl?.handoffBtn) return;
   const current = activeSessionHandoffContext();
   const availability = sessionHandoffAvailability({
@@ -2316,6 +2325,12 @@ function bind() {
     if (el.sessionHandoff.classList.contains('active')) closeSessionHandoff();
     else void openSessionHandoff();
   };
+  if (termEl.openChatBtn) {
+    termEl.openChatBtn.onclick = event => {
+      event.stopPropagation();
+      void openTerminalSessionInConversation(activeSession);
+    };
+  }
   // Prompt 片段库
   termEl.snippetBtn.onclick = (ev) => {
     ev.stopPropagation();
@@ -2910,6 +2925,7 @@ const termEl = {
   bellBtn: $('terminal-bell-btn'),
   snippetBtn: $('terminal-snippet-btn'),
   handoffBtn: $('terminal-handoff-btn'),
+  openChatBtn: $('terminal-open-chat-btn'),
   memoryBtn: $('terminal-memory-btn'),
   memoryMenu: $('terminal-memory-menu'),
   layoutBtn: $('terminal-layout-btn'),
@@ -4062,6 +4078,76 @@ async function openConversationProjectFolder({ projectId } = {}) {
   const project = conversationProject(projectId);
   if (!project) throw new Error('当前项目已不存在');
   await invoke('open_folder', { path: project.localPath });
+  return true;
+}
+
+function extractExplicitResumeId(autoCmd) {
+  const raw = String(autoCmd || '').trim();
+  if (!raw) return '';
+  const flagMatch = raw.match(/(?:--resume|--session)\s+([^\s"']+)/);
+  if (flagMatch?.[1]) return flagMatch[1];
+  const codexMatch = raw.match(/\bresume\s+(?!--last\b)([^\s"']+)/);
+  return codexMatch?.[1] || '';
+}
+
+async function openConversationInTerminal({ projectId, providerId = '', threadId = '' } = {}) {
+  const project = conversationProject(projectId);
+  if (!project) {
+    msg('当前项目已不存在', 'error');
+    return false;
+  }
+  const tool = normalizeCliToolName(providerId);
+  const switched = await appViewController?.setView('developer');
+  if (switched === false) return false;
+  openDock();
+  const cleanThreadId = String(threadId || '').trim();
+  const targetCmd = (cleanThreadId && resumeCliCommand(tool, cleanThreadId))
+    || cliCommandName(tool)
+    || '';
+  const liveList = listLiveTerminals();
+  const exactMatch = liveList.find(item => (
+    sameProjectCwd(item.cwd, project.localPath)
+    && normalizeCliToolName(item.tool) === tool
+    && (!cleanThreadId || extractExplicitResumeId(sessions.get(item.id)?.autoCmd) === cleanThreadId)
+  ));
+  if (exactMatch) {
+    activateSession(exactMatch.id);
+    msg(`已切到运行中的 ${project.name} 终端会话`, 'info');
+    return true;
+  }
+  if (!targetCmd) {
+    await createSession({ cwd: project.localPath, name: project.name });
+    return true;
+  }
+  await createProjectToolSession(project, targetCmd);
+  return true;
+}
+
+async function openTerminalSessionInConversation(sessionId = activeSession) {
+  const entry = sessionId ? sessions.get(sessionId) : null;
+  const project = entry ? findProjectByCwd(entry.cwd) : null;
+  if (!project) {
+    msg('当前终端未绑定已保存的项目目录', 'info');
+    return false;
+  }
+  const tool = normalizeCliToolName(entry.tool);
+  const validTool = CLI_TOOL_IDS.includes(tool) ? tool : '';
+  let targetSessionId = validTool ? extractExplicitResumeId(entry.autoCmd) : '';
+  if (validTool && !targetSessionId) {
+    try {
+      const history = await loadProjectSessionHistory(project.localPath);
+      const group = (history?.groups || []).find(item => normalizeCliToolName(item.tool) === validTool);
+      const latest = group?.sessions?.[0];
+      if (latest?.id && !sessionBudgetBlocks(latest.budget)) targetSessionId = latest.id;
+    } catch (_) {}
+  }
+  const switched = await appViewController?.setView('conversation');
+  if (switched === false) return false;
+  await conversationController?.openProjectSession({
+    projectId: project.id,
+    providerId: validTool,
+    sessionId: targetSessionId,
+  });
   return true;
 }
 
@@ -6053,11 +6139,15 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
   const fullAccess = Boolean(fullAccessFlag);
   const paneHeadEl = document.createElement('div');
   paneHeadEl.className = 'term-pane-head';
+  const paneProject = cwd ? findProjectByCwd(cwd) : null;
   paneHeadEl.innerHTML =
     '<span class="term-pane-index"></span>' +
     '<span class="term-pane-status" role="status" aria-label="运行中"></span>' +
     `<span class="term-pane-name" title="${escAttr(label)}">${esc(label)}</span>` +
     '<span class="term-pane-spacer"></span>' +
+    (paneProject
+      ? '<button class="term-pane-chat" type="button" title="在对话工作台中打开该项目会话">对话打开</button>'
+      : '') +
     '<button class="term-pane-close" type="button" title="移出分屏（会话继续运行）" aria-label="移出分屏">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3.5" y="5.5" width="11" height="13" rx="1.2"/><path d="M14 12h6.5M17.5 9l3 3-3 3"/></svg>' +
     '</button>';
@@ -6087,9 +6177,16 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
     activateSession(id);
   };
   bodyEl.addEventListener('mousedown', (event) => {
-    if (event.target.closest('.term-pane-close') || activeSession === id) return;
+    if (event.target.closest('.term-pane-close') || event.target.closest('.term-pane-chat') || activeSession === id) return;
     activateSession(id);
   });
+  const paneChatBtn = paneHeadEl.querySelector('.term-pane-chat');
+  if (paneChatBtn) {
+    paneChatBtn.onclick = (event) => {
+      event.stopPropagation();
+      void openTerminalSessionInConversation(id);
+    };
+  }
   paneHeadEl.querySelector('.term-pane-close').onclick = (event) => {
     event.stopPropagation();
     removeSessionFromPane(id);

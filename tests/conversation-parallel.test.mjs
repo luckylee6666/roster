@@ -235,8 +235,12 @@ const IDS = [
   'conversation-file-preview-title',
   'conversation-file-preview-path',
   'conversation-file-preview-body',
+  'conversation-file-preview-switch',
   'conversation-file-preview-close',
   'conversation-file-preview-ok',
+  'conversation-queue-bar',
+  'conversation-review-notes',
+  'conversation-open-terminal',
 ];
 
 function fire(node, event, payload) {
@@ -334,6 +338,23 @@ function fixture({
       if (command === 'project_context') {
         return { context: { exists: true, isRepo: true, filesMore: 0, files: changedFiles.map(file => ({ ...file })) } };
       }
+      if (command === 'read_conversation_git_diff') {
+        return {
+          path: payload.path,
+          status: 'M',
+          binary: false,
+          truncated: false,
+          patch: [
+            `diff --git a/${payload.path} b/${payload.path}`,
+            `--- a/${payload.path}`,
+            `+++ b/${payload.path}`,
+            '@@ -1,2 +1,2 @@',
+            '-const oldLine = 1;',
+            '+const newLine = 2;',
+            ' export default newLine;',
+          ].join('\n'),
+        };
+      }
       if (command === 'conversation_chat_start') {
         if (startError) return Promise.reject(new Error(startError));
         if (startGate) return startGate.promise;
@@ -418,6 +439,7 @@ function fixture({
       (typeof history === 'function' ? history(path) : history) || { groups: [] }
     ),
     invalidateHistory: () => {},
+    onOpenInTerminal: info => { manageOpens.push({ kind: 'terminal', ...info }); },
     onManageSnippets: () => { manageOpens.push(Date.now()); },
     onMemoryRead: (projectId,receipt) => memoryReads.push({projectId,receipt}),
   });
@@ -2842,4 +2864,100 @@ test('手机的停止请求能停后台项目，启动失败也会告诉手机',
   const failed = remoteRejections(fx).find(item => item.runId === 'chat-mfail');
   assert.match(failed?.message || '', /CLI 没能启动/);
   assert.match(fx.el('conversation-status').textContent, /失败|问题/);
+});
+
+test('运行中发送消息进入队列：正常完成后自动接力，报错时暂停自动发送', async t => {
+  const fx = fixture({ projects: [project('a', '项目 A')], t });
+  await flush();
+  await fx.send('第一轮任务');
+  const firstRun = fx.startedRuns()[0];
+  assert.equal(fx.el('conversation-send').dataset.mode, 'queue');
+
+  await fx.send('第二轮排队补充');
+  assert.equal(fx.startedRuns().length, 1, '运行中不抢发第二轮');
+  assert.equal(fx.el('conversation-queue-bar').hidden, false);
+  assert.match(fx.projectButton('a').childNodes[2].textContent, /\+1/);
+
+  fx.emit({ runId: firstRun.runId, providerId: firstRun.providerId, kind: 'assistant_message', data: { text: '第一轮答复' } });
+  fx.emit({ runId: firstRun.runId, providerId: firstRun.providerId, kind: 'completed', data: { status: 'completed' } });
+  await flush();
+  assert.equal(fx.startedRuns().length, 2, '上一轮正常完成后自动发出排队消息');
+  assert.equal(fx.startedRuns()[1].prompt, '第二轮排队补充');
+  assert.equal(fx.el('conversation-queue-bar').hidden, true);
+
+  const secondRun = fx.startedRuns()[1];
+  await fx.send('第三轮排队消息');
+  fx.emit({ runId: secondRun.runId, providerId: secondRun.providerId, kind: 'error', data: { message: '网络中断' } });
+  await flush();
+  assert.equal(fx.startedRuns().length, 2, '报错后暂停自动发送');
+  assert.equal(fx.el('conversation-queue-bar').hidden, false, '队列保留供用户手动决定');
+});
+
+test('点击项目现场改动文件打开 Git Diff 并把行级审阅批注附带进提示词', async t => {
+  const fx = fixture({ projects: [project('a', '项目 A')], t });
+  await flush();
+  const contextList = fx.el('conversation-project-context').childNodes[1];
+  const firstFileRow = contextList.childNodes[0];
+  fire(firstFileRow, 'click');
+  await flush();
+
+  assert.equal(fx.el('conversation-file-preview').classNames.has('active'), true);
+  assert.ok(fx.invokes.some(entry => entry.command === 'read_conversation_git_diff' && entry.payload.path === 'src/a.js'));
+
+  const diffView = fx.el('conversation-file-preview-body').firstChild;
+  const hunk = diffView.childNodes[1];
+  const addedLineGroup = hunk.childNodes[2];
+  const addedRow = addedLineGroup.childNodes[0];
+  fire(addedRow, 'click');
+  const editor = addedLineGroup.childNodes[1];
+  const input = editor.childNodes[0];
+  input.value = '把这个常量拆到配置里';
+  const saveBtn = editor.childNodes[1].childNodes[1];
+  fire(saveBtn, 'click');
+
+  assert.equal(fx.el('conversation-review-notes').hidden, false);
+  fire(fx.el('conversation-file-preview-close'), 'click');
+  await fx.send('按批注调整');
+  const started = fx.startedRuns()[0];
+  assert.match(started.prompt, /代码审阅批注：\n1\. `src\/a\.js` 第 1 行（`const newLine = 2;`）：把这个常量拆到配置里/);
+  assert.equal(fx.el('conversation-review-notes').hidden, true);
+});
+
+test('气泡内联渲染可折叠步骤摘要，且支持一键跳往终端继续当前会话', async t => {
+  const fx = fixture({ projects: [project('a', '项目 A')], t });
+  await flush();
+  await fx.send('梳理代码并记录步骤');
+  const run = fx.startedRuns()[0];
+  fx.emit({ runId: run.runId, providerId: run.providerId, kind: 'thread', data: { threadId: 'sess-42' } });
+  fx.emit({
+    runId: run.runId,
+    providerId: run.providerId,
+    kind: 'plan',
+    data: { items: [{ step: '检查入口文件', status: 'completed' }] },
+  });
+  fx.emit({
+    runId: run.runId,
+    providerId: run.providerId,
+    kind: 'activity',
+    data: { id: 'act-1', type: 'file', status: 'completed', title: '读取 src/main.js', files: [{ path: 'src/main.js' }] },
+  });
+  fx.emit({ runId: run.runId, providerId: run.providerId, kind: 'assistant_message', data: { text: '已梳理完毕' } });
+  fx.emit({ runId: run.runId, providerId: run.providerId, kind: 'completed', data: { status: 'completed' } });
+  await flush();
+
+  const assistantRow = fx.el('conversation-messages').childNodes[1];
+  const body = assistantRow.childNodes[0];
+  assert.equal(body.childNodes[1].textContent, '已梳理完毕', '正文子节点索引保持不变');
+  const stepsDetails = body.childNodes[3];
+  assert.equal(stepsDetails.hidden, false);
+  assert.match(stepsDetails.childNodes[0].childNodes[1].textContent, /已执行 2 步 · 涉及 1 个文件/);
+
+  fire(fx.el('conversation-open-terminal'), 'click');
+  const termJump = fx.manageOpens.find(item => item?.kind === 'terminal');
+  assert.deepEqual(termJump, {
+    kind: 'terminal',
+    projectId: 'a',
+    providerId: 'claude',
+    threadId: 'sess-42',
+  });
 });

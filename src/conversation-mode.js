@@ -33,6 +33,20 @@ import {
   latestConversationSession,
 } from './conversation-tools.js';
 import { sessionBudgetBadge, sessionBudgetBlocks } from './session-budget-utils.js';
+import {
+  composePromptWithReviewNotes,
+  parseUnifiedDiff,
+  removeReviewNote,
+  upsertReviewNote,
+} from './conversation-diff-utils.js';
+import {
+  MAX_QUEUED_FOLLOW_UPS,
+  enqueueProjectFollowUp,
+  projectFollowUps,
+  removeProjectFollowUp,
+  shiftProjectFollowUp,
+  shouldAutoDispatchFollowUp,
+} from './conversation-queue-utils.js';
 
 export const CONVERSATION_PROMPT_MAX_BYTES = 64 * 1024;
 const STOPPING_WATCHDOG_MS = 10_000;
@@ -432,6 +446,7 @@ export function installConversationMode({
   invalidateHistory,
   onProjectPreference,
   onOpenFolder,
+  onOpenInTerminal,
   onRefreshProject,
   onManageSnippets,
   onMemoryRead,
@@ -464,6 +479,8 @@ export function installConversationMode({
     searchNext: document.getElementById('conversation-search-next'),
     searchClose: document.getElementById('conversation-search-close'),
     composer: document.getElementById('conversation-composer'),
+    queueBar: document.getElementById('conversation-queue-bar'),
+    reviewNotes: document.getElementById('conversation-review-notes'),
     attachments: document.getElementById('conversation-attachments'),
     attachImage: document.getElementById('conversation-attach-image'),
     composerMore: document.getElementById('conversation-compose-more'),
@@ -476,6 +493,7 @@ export function installConversationMode({
     filePreviewTitle: document.getElementById('conversation-file-preview-title'),
     filePreviewPath: document.getElementById('conversation-file-preview-path'),
     filePreviewBody: document.getElementById('conversation-file-preview-body'),
+    filePreviewSwitch: document.getElementById('conversation-file-preview-switch'),
     filePreviewClose: document.getElementById('conversation-file-preview-close'),
     filePreviewOk: document.getElementById('conversation-file-preview-ok'),
     addProject: document.getElementById('conversation-add-project'),
@@ -502,6 +520,7 @@ export function installConversationMode({
     tuningToggle: document.getElementById('conversation-tuning-toggle'),
     tuningSummary: document.getElementById('conversation-tuning-summary'),
     tuningPanel: document.getElementById('conversation-tuning-panel'),
+    openTerminal: document.getElementById('conversation-open-terminal'),
     handoff: document.getElementById('conversation-handoff'),
     assistantOverlay: document.getElementById('conversation-assistant-overlay'),
     assistantTitle: document.getElementById('conversation-assistant-title'),
@@ -586,6 +605,11 @@ export function installConversationMode({
   const collapsedProjectGroups = new Set();
   const seenProjectGroups = new Set();
   const projectMediaCache = new Map();
+  const projectReviewNotes = new Map();
+  const followUpQueues = new Map();
+  const sendQueuedOnStop = new Set();
+  const turnStepsByMessageKey = new Map();
+  const expandedTurnSteps = new Set();
   const messageNodes = new Map();
   const expandedMessages = new Set();
   let messageFollowRevision = 0;
@@ -600,6 +624,10 @@ export function installConversationMode({
     dom.filePreview?.removeAttribute?.('aria-busy');
     stopFilePreviewMedia();
     if (dom.filePreviewBody) dom.filePreviewBody.replaceChildren();
+    if (dom.filePreviewSwitch) {
+      dom.filePreviewSwitch.hidden = true;
+      dom.filePreviewSwitch.onclick = null;
+    }
     const trigger = filePreviewTrigger;
     filePreviewTrigger = null;
     filePreviewCurrentPath = '';
@@ -644,6 +672,10 @@ export function installConversationMode({
     if (dom.filePreviewTitle) dom.filePreviewTitle.textContent = '正在打开文件…';
     if (dom.filePreviewPath) dom.filePreviewPath.textContent = String(source || '');
     dom.filePreviewBody.className = 'conversation-file-preview-body';
+    if (dom.filePreviewSwitch) {
+      dom.filePreviewSwitch.hidden = true;
+      dom.filePreviewSwitch.onclick = null;
+    }
     stopFilePreviewMedia();
     dom.filePreviewBody.replaceChildren(
       element(document, 'div', 'conversation-file-preview-loading', '正在读取只读预览…'),
@@ -661,6 +693,12 @@ export function installConversationMode({
       if (dom.filePreviewPath) {
         dom.filePreviewPath.textContent = `${preview?.path || source}${preview?.line ? ` · 第 ${preview.line} 行` : ''}`;
         dom.filePreviewPath.title = preview?.path || String(source || '');
+      }
+      if (dom.filePreviewSwitch && preview?.path && preview.kind !== 'image' && preview.kind !== 'video') {
+        const relPath = preview.path;
+        dom.filePreviewSwitch.hidden = false;
+        dom.filePreviewSwitch.textContent = '查看改动对比';
+        dom.filePreviewSwitch.onclick = () => { void openDiffPreview(relPath, filePreviewTrigger); };
       }
       dom.filePreviewBody.replaceChildren();
       let lineTarget = null;
@@ -724,6 +762,264 @@ export function installConversationMode({
           'conversation-file-preview-error',
           error?.message || String(error),
         ),
+      );
+    }
+  }
+
+  function currentReviewNotes(projectId = selectedProject?.id || '') {
+    const key = String(projectId || '').trim();
+    return key && Array.isArray(projectReviewNotes.get(key)) ? projectReviewNotes.get(key) : [];
+  }
+
+  function setProjectReviewNotes(projectId, nextNotes) {
+    const key = String(projectId || '').trim();
+    if (!key) return;
+    if (Array.isArray(nextNotes) && nextNotes.length) projectReviewNotes.set(key, nextNotes);
+    else projectReviewNotes.delete(key);
+    if (selectedProject?.id === key) {
+      renderReviewNotes();
+      renderControls();
+    }
+  }
+
+  function renderReviewNotes() {
+    const bar = dom.reviewNotes;
+    if (!bar) return;
+    const notes = currentReviewNotes();
+    bar.replaceChildren();
+    bar.hidden = notes.length === 0;
+    if (!notes.length) return;
+    const projectId = selectedProject?.id || '';
+    notes.forEach(note => {
+      const chip = element(document, 'div', 'conversation-review-chip');
+      const openBtn = element(document, 'button', 'conversation-review-chip-open');
+      openBtn.type = 'button';
+      const lineLabel = note.side === 'old' ? `-${note.line}` : `:${note.line}`;
+      const fileShort = String(note.path || '').split('/').pop() || note.path;
+      openBtn.title = `${note.path}${lineLabel} — ${note.comment}`;
+      openBtn.append(
+        element(document, 'strong', '', `${fileShort}${lineLabel}`),
+        element(document, 'span', '', note.comment),
+      );
+      openBtn.addEventListener('click', () => { void openDiffPreview(note.path, openBtn); });
+      const removeBtn = element(document, 'button', 'conversation-review-chip-remove', '×');
+      removeBtn.type = 'button';
+      removeBtn.title = '移除这条审阅批注';
+      removeBtn.setAttribute('aria-label', '移除这条审阅批注');
+      removeBtn.addEventListener('click', () => {
+        setProjectReviewNotes(projectId, removeReviewNote(currentReviewNotes(projectId), note.id));
+      });
+      chip.append(openBtn, removeBtn);
+      bar.appendChild(chip);
+    });
+    if (notes.length > 1) {
+      const clearAll = element(document, 'button', 'conversation-review-clear', '清空批注');
+      clearAll.type = 'button';
+      clearAll.addEventListener('click', () => setProjectReviewNotes(projectId, []));
+      bar.appendChild(clearAll);
+    }
+  }
+
+  async function openDiffPreview(relativePath, trigger = null) {
+    const project = selectedProject;
+    const cleanPath = String(relativePath || '').trim();
+    if (!project || !cleanPath || !dom.filePreview || !dom.filePreviewBody) return;
+    const revision = ++filePreviewRevision;
+    filePreviewCurrentPath = cleanPath;
+    if (!dom.filePreview.classList.contains('active')) filePreviewTrigger = trigger;
+    dom.filePreview.classList.add('active');
+    dom.filePreview.setAttribute('aria-busy', 'true');
+    const fileName = cleanPath.split('/').pop() || cleanPath;
+    if (dom.filePreviewTitle) dom.filePreviewTitle.textContent = `${fileName} · 改动对比`;
+    if (dom.filePreviewPath) dom.filePreviewPath.textContent = cleanPath;
+    if (dom.filePreviewSwitch) {
+      dom.filePreviewSwitch.hidden = true;
+      dom.filePreviewSwitch.onclick = null;
+    }
+    dom.filePreviewBody.className = 'conversation-file-preview-body is-diff';
+    stopFilePreviewMedia();
+    dom.filePreviewBody.replaceChildren(
+      element(document, 'div', 'conversation-file-preview-loading', '正在读取只读 Git 改动对比…'),
+    );
+    try {
+      const diff = await invoke('read_conversation_git_diff', {
+        projectId: project.id,
+        path: cleanPath,
+      });
+      if (destroyed || revision !== filePreviewRevision || selectedProject?.id !== project.id) return;
+      dom.filePreview.removeAttribute('aria-busy');
+      const resolvedPath = String(diff?.path || cleanPath);
+      filePreviewCurrentPath = resolvedPath;
+      const parsed = parseUnifiedDiff(diff?.patch || '');
+      if (dom.filePreviewTitle) {
+        dom.filePreviewTitle.textContent = `${resolvedPath.split('/').pop() || resolvedPath} · 改动对比`;
+      }
+      if (dom.filePreviewPath) {
+        const stats = diff?.binary
+          ? '二进制文件'
+          : `+${parsed.additions}  -${parsed.deletions}${diff?.truncated ? ' · 已截断至 256 KB' : ''}`;
+        dom.filePreviewPath.textContent = `${resolvedPath} · ${stats}`;
+        dom.filePreviewPath.title = resolvedPath;
+      }
+      if (dom.filePreviewSwitch && String(diff?.status || '').toUpperCase() !== 'D') {
+        dom.filePreviewSwitch.hidden = false;
+        dom.filePreviewSwitch.textContent = '查看完整文件';
+        dom.filePreviewSwitch.onclick = () => { void openFilePreview(resolvedPath, filePreviewTrigger); };
+      }
+      const renderDiffContent = () => {
+        dom.filePreviewBody.replaceChildren();
+        if (diff?.binary) {
+          dom.filePreviewBody.appendChild(element(
+            document,
+            'div',
+            'conversation-file-preview-loading',
+            '这是一个二进制文件，不支持文本行级对比。',
+          ));
+          return;
+        }
+        if (!parsed.hunks.length) {
+          dom.filePreviewBody.appendChild(element(
+            document,
+            'div',
+            'conversation-file-preview-loading',
+            '当前文件没有未提交的文本改动（可点击右下角「查看完整文件」浏览源码）。',
+          ));
+          return;
+        }
+        const notes = currentReviewNotes(project.id);
+        const noteByKey = new Map(notes.map(item => [item.id, item]));
+        const wrap = element(document, 'div', 'conversation-diff-view');
+        wrap.appendChild(element(
+          document,
+          'div',
+          'conversation-diff-tip',
+          '点击任意代码行可添加逐行审阅意见，发送消息时会自动附带精确行号给助手。',
+        ));
+        parsed.hunks.forEach(hunk => {
+          const section = element(document, 'section', 'conversation-diff-hunk');
+          section.appendChild(element(document, 'div', 'conversation-diff-hunk-head', hunk.header));
+          hunk.lines.forEach(lineItem => {
+            const side = lineItem.kind === 'del' ? 'old' : 'new';
+            const lineNumber = side === 'old' ? lineItem.oldLine : lineItem.newLine;
+            const noteKey = `${resolvedPath}:${side}:${lineNumber}`;
+            const existing = noteByKey.get(noteKey) || null;
+            const lineWrap = element(document, 'div', 'conversation-diff-line-group');
+            const row = element(document, 'div', `conversation-diff-line is-${lineItem.kind}`);
+            if (existing) row.classList.add('has-note');
+            row.dataset.side = side;
+            row.dataset.line = String(lineNumber || '');
+            const oldNum = element(document, 'span', 'conversation-diff-num', lineItem.oldLine ? String(lineItem.oldLine) : '');
+            const newNum = element(document, 'span', 'conversation-diff-num', lineItem.newLine ? String(lineItem.newLine) : '');
+            const sign = element(
+              document,
+              'span',
+              'conversation-diff-sign',
+              lineItem.kind === 'add' ? '+' : lineItem.kind === 'del' ? '-' : ' ',
+            );
+            const code = element(document, 'span', 'conversation-diff-code', lineItem.text || ' ');
+            const commentBtn = element(
+              document,
+              'button',
+              'conversation-diff-comment-btn',
+              existing ? '改批注' : '+ 批注',
+            );
+            commentBtn.type = 'button';
+            row.append(oldNum, newNum, sign, code, commentBtn);
+            lineWrap.appendChild(row);
+            if (existing) {
+              const saved = element(document, 'div', 'conversation-diff-saved-note');
+              saved.append(
+                element(document, 'strong', '', `批注（${side === 'old' ? `原第 ${lineNumber} 行` : `第 ${lineNumber} 行`}）：`),
+                element(document, 'span', '', existing.comment),
+              );
+              lineWrap.appendChild(saved);
+            }
+            const openEditor = event => {
+              event?.stopPropagation?.();
+              if (!lineNumber) return;
+              const openExisting = lineWrap.querySelector?.('.conversation-diff-note-editor');
+              if (openExisting) {
+                lineWrap.removeChild(openExisting);
+                return;
+              }
+              const editor = element(document, 'div', 'conversation-diff-note-editor');
+              const input = element(document, 'input', 'conversation-diff-note-input');
+              input.type = 'text';
+              input.maxLength = 1000;
+              input.placeholder = '输入对这一行的审阅修改意见（Enter 保存，Esc 取消）…';
+              input.value = existing?.comment || '';
+              const actions = element(document, 'div', 'conversation-diff-note-actions');
+              const saveBtn = element(document, 'button', 'btn btn-primary btn-sm', '保存批注');
+              saveBtn.type = 'button';
+              const cancelBtn = element(document, 'button', 'btn btn-default btn-sm', '取消');
+              cancelBtn.type = 'button';
+              const commitNote = () => {
+                const text = String(input.value || '').trim();
+                if (!text) {
+                  notify?.('请先输入批注内容', 'info');
+                  input.focus?.();
+                  return;
+                }
+                const updated = upsertReviewNote(currentReviewNotes(project.id), {
+                  path: resolvedPath,
+                  side,
+                  line: lineNumber,
+                  code: lineItem.text,
+                  comment: text,
+                });
+                if (!updated.ok) {
+                  notify?.(updated.reason === 'limit' ? '单个项目最多保留 20 条行级批注' : '批注无效', 'info');
+                  return;
+                }
+                setProjectReviewNotes(project.id, updated.notes);
+                renderDiffContent();
+              };
+              saveBtn.addEventListener('click', commitNote);
+              cancelBtn.addEventListener('click', () => {
+                if (editor.parentElement === lineWrap) lineWrap.removeChild(editor);
+              });
+              if (existing) {
+                const removeNoteBtn = element(document, 'button', 'btn btn-default btn-sm', '删除');
+                removeNoteBtn.type = 'button';
+                removeNoteBtn.addEventListener('click', () => {
+                  setProjectReviewNotes(project.id, removeReviewNote(currentReviewNotes(project.id), existing.id));
+                  renderDiffContent();
+                });
+                actions.appendChild(removeNoteBtn);
+              }
+              actions.append(cancelBtn, saveBtn);
+              input.addEventListener('keydown', keyEvent => {
+                if (keyEvent.key === 'Enter') {
+                  keyEvent.preventDefault();
+                  keyEvent.stopPropagation();
+                  commitNote();
+                } else if (keyEvent.key === 'Escape') {
+                  keyEvent.preventDefault();
+                  keyEvent.stopPropagation();
+                  if (editor.parentElement === lineWrap) lineWrap.removeChild(editor);
+                }
+              });
+              editor.append(input, actions);
+              lineWrap.appendChild(editor);
+              input.focus?.();
+            };
+            row.addEventListener('click', openEditor);
+            commentBtn.addEventListener('click', openEditor);
+            section.appendChild(lineWrap);
+          });
+          wrap.appendChild(section);
+        });
+        dom.filePreviewBody.appendChild(wrap);
+      };
+      renderDiffContent();
+      dom.filePreviewBody.scrollTop = 0;
+      dom.filePreviewBody.focus?.();
+    } catch (error) {
+      if (destroyed || revision !== filePreviewRevision || selectedProject?.id !== project.id) return;
+      dom.filePreview.removeAttribute('aria-busy');
+      if (dom.filePreviewTitle) dom.filePreviewTitle.textContent = '无法读取改动对比';
+      dom.filePreviewBody.replaceChildren(
+        element(document, 'div', 'conversation-file-preview-error', error?.message || String(error)),
       );
     }
   }
@@ -1555,7 +1851,9 @@ export function installConversationMode({
     // 后台项目卡在等审批时，如果只画一个"正在处理"的点，人会一直干等到超时。
     // 这里要明确区分：那一轮其实停着，在等你回来拍板。
     const awaiting = Boolean(stateForProject(project.id)?.approval);
-    if (awaiting || projectIsRunning(project.id)) {
+    const running = projectIsRunning(project.id);
+    const queuedCount = projectFollowUps(followUpQueues, project.id).length;
+    if (awaiting || running) {
       button.classList.add(awaiting ? 'is-awaiting' : 'is-running');
       const dot = element(document, 'span', awaiting
         ? 'conversation-project-await-dot'
@@ -1563,7 +1861,18 @@ export function installConversationMode({
       const label = awaiting ? '等你批准' : '正在处理';
       dot.setAttribute('title', label);
       dot.setAttribute('aria-label', label);
-      button.append(dot);
+      const pill = element(
+        document,
+        'span',
+        'conversation-project-status-pill',
+        awaiting ? '待批准' : (queuedCount ? `处理中 +${queuedCount}` : '处理中'),
+      );
+      pill.dataset.tone = awaiting ? 'awaiting' : 'running';
+      button.append(dot, pill);
+    } else if (queuedCount) {
+      const pill = element(document, 'span', 'conversation-project-status-pill', `待发 ${queuedCount}`);
+      pill.dataset.tone = 'queued';
+      button.append(pill);
     }
     button.addEventListener('click', () => selectProject(project.id));
     return button;
@@ -1774,13 +2083,21 @@ export function installConversationMode({
         else expandedMessages.add(key);
         renderMessages();
       });
-      body.append(label, content, expand);
+      const steps = element(document, 'details', 'conversation-turn-steps');
+      steps.hidden = true;
+      steps.addEventListener('toggle', () => {
+        if (steps.open) expandedTurnSteps.add(key);
+        else expandedTurnSteps.delete(key);
+      });
+      body.append(label, content, expand, steps);
       row.append(body, messageToolsNode(message, () => entry.text || ''));
       entry = {
         row,
         label,
         content,
         expand,
+        steps,
+        stepsSignature: '',
         labelText: '',
         tool: '',
         text: null,
@@ -1835,6 +2152,91 @@ export function installConversationMode({
         ? `展开全部（约 ${Math.round(text.length / 100) / 10} 千字）`
         : '收起';
       if (entry.expand.textContent !== label) entry.expand.textContent = label;
+    }
+    if (message.role === 'assistant' && entry.steps) {
+      if (state.runId && message.id === `${state.runId}-assistant`
+        && (state.plan.length > 0 || state.activities.length > 0)) {
+        turnStepsByMessageKey.set(key, {
+          plan: state.plan.slice(0, 16),
+          activities: state.activities.slice(-16),
+        });
+      }
+      const stepSnapshot = turnStepsByMessageKey.get(key);
+      const planItems = stepSnapshot?.plan || [];
+      const activityItems = stepSnapshot?.activities || [];
+      const totalSteps = planItems.length + activityItems.length;
+      if (!totalSteps) {
+        entry.steps.hidden = true;
+      } else {
+        const touchedFiles = new Set();
+        activityItems.forEach(item => {
+          if (Array.isArray(item.files)) {
+            item.files.forEach(file => { if (file?.path) touchedFiles.add(String(file.path)); });
+          }
+        });
+        const latestTitle = activityItems[activityItems.length - 1]?.title
+          || planItems.find(item => item.status !== 'completed')?.step
+          || planItems[planItems.length - 1]?.step
+          || '处理项目';
+        const sig = JSON.stringify({
+          streaming,
+          plan: planItems.map(i => `${i.status}:${i.step}`),
+          act: activityItems.map(i => `${i.id}:${i.status}:${i.title}:${(i.files || []).length}`),
+        });
+        entry.steps.hidden = false;
+        entry.steps.open = expandedTurnSteps.has(key);
+        if (entry.stepsSignature !== sig) {
+          entry.stepsSignature = sig;
+          entry.steps.replaceChildren();
+          const summary = element(document, 'summary', 'conversation-turn-steps-summary');
+          const summaryTitle = streaming
+            ? `正在执行：${latestTitle}`
+            : `已执行 ${totalSteps} 步${touchedFiles.size ? ` · 涉及 ${touchedFiles.size} 个文件` : ''}`;
+          summary.append(
+            element(document, 'span', 'conversation-turn-steps-dot'),
+            element(document, 'span', 'conversation-turn-steps-label', summaryTitle),
+            element(document, 'span', 'conversation-turn-steps-meta', streaming ? `${totalSteps} 步` : '展开详情'),
+          );
+          summary.dataset.streaming = streaming ? 'true' : 'false';
+          const list = element(document, 'div', 'conversation-turn-steps-body');
+          planItems.forEach((item, index) => {
+            const row = element(document, 'div', 'conversation-turn-step-row');
+            row.dataset.status = item.status || 'pending';
+            row.append(
+              element(document, 'span', 'conversation-turn-step-tag', item.status === 'completed' ? '✓' : String(index + 1)),
+              element(document, 'span', 'conversation-turn-step-text', String(item.step || '处理任务')),
+            );
+            list.appendChild(row);
+          });
+          activityItems.slice(-10).forEach(item => {
+            const row = element(document, 'div', 'conversation-turn-step-row');
+            row.dataset.status = item.status || 'inProgress';
+            const copy = element(document, 'span', 'conversation-turn-step-text');
+            copy.appendChild(element(document, 'strong', '', String(item.title || '处理项目')));
+            if (item.detail) copy.appendChild(element(document, 'small', '', ` · ${item.detail}`));
+            if (Array.isArray(item.files) && item.files.length) {
+              const filesWrap = element(document, 'div', 'conversation-turn-step-files');
+              item.files.slice(0, 4).forEach(file => {
+                if (!file?.path) return;
+                const fileBtn = element(document, 'button', 'conversation-turn-step-file', String(file.path));
+                fileBtn.type = 'button';
+                fileBtn.addEventListener('click', event => {
+                  event.stopPropagation();
+                  void openDiffPreview(String(file.path), fileBtn);
+                });
+                filesWrap.appendChild(fileBtn);
+              });
+              copy.appendChild(filesWrap);
+            }
+            row.append(
+              element(document, 'span', 'conversation-turn-step-tag', item.type === 'file' ? '文' : item.type === 'search' ? '搜' : '做'),
+              copy,
+            );
+            list.appendChild(row);
+          });
+          entry.steps.append(summary, list);
+        }
+      }
     }
     return entry.row;
   }
@@ -2246,48 +2648,15 @@ export function installConversationMode({
   }
 
   function renderPlan() {
+    if (dom.planSection) dom.planSection.hidden = true;
     if (!dom.planList) return;
-    const show = state.plan.length > 0;
-    if (dom.planSection) dom.planSection.hidden = !show;
-    if (!show) return;
     dom.planList.replaceChildren();
-    state.plan.forEach((item, index) => {
-      const row = element(document, 'div', 'conversation-plan-item');
-      row.dataset.status = item.status || 'pending';
-      row.append(
-        element(document, 'span', 'conversation-plan-index', String(index + 1)),
-        element(document, 'span', 'conversation-plan-text', String(item.step || '处理任务')),
-      );
-      dom.planList.appendChild(row);
-    });
   }
 
   function renderActivities() {
+    if (dom.activitySection) dom.activitySection.hidden = true;
     if (!dom.activityList) return;
-    const show = state.activities.length > 0;
-    if (dom.activitySection) dom.activitySection.hidden = !show;
-    if (!show) return;
     dom.activityList.replaceChildren();
-    state.activities.slice(-12).reverse().forEach(item => {
-      const card = element(document, 'div', 'conversation-activity-item');
-      card.dataset.status = item.status || 'inProgress';
-      const icon = element(
-        document,
-        'span',
-        'conversation-activity-icon',
-        item.type === 'file' ? '文' : item.type === 'search' ? '搜' : '做',
-      );
-      const copy = element(document, 'span', 'conversation-activity-copy');
-      copy.appendChild(element(document, 'strong', '', String(item.title || '处理项目')));
-      if (item.detail) copy.appendChild(element(document, 'small', '', String(item.detail)));
-      if (Array.isArray(item.files)) {
-        item.files.slice(0, 5).forEach(file => {
-          copy.appendChild(element(document, 'small', 'conversation-activity-file', String(file.path || '')));
-        });
-      }
-      card.append(icon, copy);
-      dom.activityList.appendChild(card);
-    });
   }
 
   function renderChangeReport() {
@@ -2303,13 +2672,22 @@ export function installConversationMode({
     }
     dom.changesList.replaceChildren();
     report.files.forEach(file => {
-      const row = element(document, 'div', 'conversation-change-item');
+      const row = element(document, 'div', 'conversation-change-item is-clickable');
       row.dataset.status = String(file.status || '').toLowerCase();
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
       row.append(
         element(document, 'span', 'conversation-change-tag', changedFileLabel(file.status)),
         element(document, 'span', 'conversation-change-path', file.path),
       );
-      row.title = `${changedFileLabel(file.status)} · ${file.path}`;
+      row.title = `${changedFileLabel(file.status)} · ${file.path}（点击查看改动对比与逐行批注）`;
+      row.addEventListener('click', () => { void openDiffPreview(file.path, row); });
+      row.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          void openDiffPreview(file.path, row);
+        }
+      });
       dom.changesList.appendChild(row);
     });
     if (report.partial) {
@@ -2368,11 +2746,21 @@ export function installConversationMode({
     const files = Array.isArray(projectContext.files) ? projectContext.files.slice(0, 4) : [];
     const commits = Array.isArray(projectContext.commits) ? projectContext.commits.slice(0, 2) : [];
     files.forEach(file => {
-      const row = element(document, 'div', 'conversation-context-item');
+      const row = element(document, 'div', 'conversation-context-item is-clickable');
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.title = `${file.path || ''} · 点击查看 Git 改动对比并逐行批注`;
       row.append(
         element(document, 'span', '', String(file.status || '改')),
         element(document, 'span', '', String(file.path || '')),
       );
+      row.addEventListener('click', () => { if (file.path) void openDiffPreview(file.path, row); });
+      row.addEventListener('keydown', event => {
+        if ((event.key === 'Enter' || event.key === ' ') && file.path) {
+          event.preventDefault();
+          void openDiffPreview(file.path, row);
+        }
+      });
       list.appendChild(row);
     });
     if (!files.length) {
@@ -2512,18 +2900,115 @@ export function installConversationMode({
   dom.approvalAllow?.addEventListener('click', () => { void answerApproval('accept'); });
   dom.approvalDeny?.addEventListener('click', () => { void answerApproval('decline'); });
 
+  function renderQueueBar() {
+    const bar = dom.queueBar;
+    if (!bar) return;
+    const projectId = selectedProject?.id || '';
+    const items = projectFollowUps(followUpQueues, projectId);
+    bar.replaceChildren();
+    bar.hidden = items.length === 0;
+    if (!items.length) return;
+    const busy = isRunning();
+    const head = element(document, 'div', 'conversation-queue-head');
+    head.append(
+      element(document, 'strong', '', `待发送队列（${items.length}）`),
+      element(
+        document,
+        'span',
+        'conversation-queue-sub',
+        busy ? '当前轮正常结束后自动发出' : '上一轮未正常结束，已暂停自动发送',
+      ),
+    );
+    if (!busy) {
+      const sendNow = element(document, 'button', 'conversation-queue-action is-primary', '立即发送下一条');
+      sendNow.type = 'button';
+      sendNow.addEventListener('click', () => { void dispatchNextFollowUp(projectId); });
+      head.appendChild(sendNow);
+    } else {
+      const stopAndSend = element(document, 'button', 'conversation-queue-action', '停止并立即发首条');
+      stopAndSend.type = 'button';
+      stopAndSend.addEventListener('click', () => {
+        sendQueuedOnStop.add(projectId);
+        void stop();
+      });
+      head.appendChild(stopAndSend);
+    }
+    bar.appendChild(head);
+
+    const list = element(document, 'div', 'conversation-queue-list');
+    items.forEach((item, index) => {
+      const row = element(document, 'div', 'conversation-queue-item');
+      const summaryParts = [];
+      if (item.text) summaryParts.push(item.text);
+      if (item.reviewNotes?.length) summaryParts.push(`[${item.reviewNotes.length} 条批注]`);
+      if (item.attachments?.length) summaryParts.push(`[${item.attachments.length} 张图片]`);
+      const summaryText = summaryParts.join(' · ') || '待发送消息';
+      row.append(
+        element(document, 'span', 'conversation-queue-index', `#${index + 1}`),
+        element(document, 'span', 'conversation-queue-text', summaryText),
+      );
+      const editBtn = element(document, 'button', 'conversation-queue-btn', '取回编辑');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => {
+        const removed = removeProjectFollowUp(followUpQueues, projectId, item.id);
+        if (!removed) return;
+        if (dom.composer && removed.text) {
+          dom.composer.value = [dom.composer.value.trim(), removed.text].filter(Boolean).join('\n\n');
+        }
+        if (removed.attachments?.length) {
+          pendingAttachments = [...pendingAttachments, ...removed.attachments]
+            .slice(0, CONVERSATION_ATTACHMENT_LIMITS.maxCount);
+          renderPendingAttachments();
+        }
+        if (removed.reviewNotes?.length) {
+          let merged = currentReviewNotes(projectId);
+          removed.reviewNotes.forEach(note => {
+            const res = upsertReviewNote(merged, note);
+            if (res.ok) merged = res.notes;
+          });
+          setProjectReviewNotes(projectId, merged);
+        }
+        renderQueueBar();
+        renderProjects();
+        syncComposer();
+        dom.composer?.focus?.();
+      });
+      const delBtn = element(document, 'button', 'conversation-queue-btn', '×');
+      delBtn.type = 'button';
+      delBtn.title = '从待发送队列移除';
+      delBtn.setAttribute('aria-label', '从待发送队列移除');
+      delBtn.addEventListener('click', () => {
+        removeProjectFollowUp(followUpQueues, projectId, item.id);
+        renderQueueBar();
+        renderProjects();
+        renderControls();
+      });
+      row.append(editBtn, delBtn);
+      list.appendChild(row);
+    });
+    bar.appendChild(list);
+  }
+
   function renderControls() {
     const provider = currentProvider();
     const unavailable = !selectedProjectExists() || !providerReady(provider.id) || !listenerReady;
     const busy = isRunning();
     const deleting = isDeletingHistory();
-    const promptState = inspectConversationPrompt(dom.composer?.value);
-    // 只附图片没有文字也算可发送：send() 会补一条兜底 prompt，别让按钮和
-    // Enter 两条入口行为不一致。
-    const hasPrompt = Boolean(promptState.prompt) || pendingAttachments.length > 0;
+    const reviewNotes = currentReviewNotes();
+    const queuedItems = projectFollowUps(followUpQueues, selectedProject?.id);
+    const composedText = composePromptWithReviewNotes(
+      String(dom.composer?.value || '').trim(),
+      reviewNotes,
+    );
+    const promptState = inspectConversationPrompt(composedText);
+    // 只附图片或行级批注没有额外文字也算可发送：send() 会补兜底指令。
+    const hasPrompt = Boolean(promptState.prompt) || pendingAttachments.length > 0 || reviewNotes.length > 0;
     if (dom.send) {
-      dom.send.hidden = busy;
-      dom.send.disabled = unavailable || deleting || !hasPrompt || promptState.tooLong;
+      dom.send.hidden = false;
+      dom.send.dataset.mode = busy ? 'queue' : 'send';
+      dom.send.title = busy ? '加入待发送队列（当前轮完成后自动发送）' : '发送消息';
+      dom.send.setAttribute('aria-label', busy ? '加入待发送队列' : '发送消息');
+      dom.send.disabled = unavailable || deleting || !hasPrompt || promptState.tooLong || (busy && queuedItems.length >= MAX_QUEUED_FOLLOW_UPS);
     }
     if (dom.stop) {
       dom.stop.hidden = !busy;
@@ -2532,19 +3017,27 @@ export function installConversationMode({
     }
     if (dom.composer) dom.composer.disabled = unavailable;
     renderTuning();
+    if (dom.openTerminal) {
+      const canOpenTerm = Boolean(onOpenInTerminal && selectedProject && provider.runnable && providerReady(provider.id));
+      dom.openTerminal.hidden = !canOpenTerm;
+      dom.openTerminal.disabled = busy || deleting;
+      dom.openTerminal.title = busy
+        ? '等当前轮处理结束后可在终端继续该会话'
+        : '切到开发模式并在终端里打开或续接当前会话';
+    }
     if (dom.handoff) {
       const started = conversationHasOpenSession(state);
       dom.handoff.hidden = !started;
       dom.handoff.disabled = busy || deleting || runnableProviders().length < 2;
     }
     if (dom.snippetSelect) {
-      dom.snippetSelect.disabled = busy || deleting || !selectedProject
+      dom.snippetSelect.disabled = deleting || !selectedProject
         || snippets.length === 0;
     }
     if (dom.manageSnippets) dom.manageSnippets.hidden = !onManageSnippets;
-    if (dom.moreToggle) dom.moreToggle.disabled = busy || deleting;
-    if (busy || deleting) closeComposerMore();
-    if (dom.attachImage) dom.attachImage.disabled = unavailable || busy || deleting;
+    if (dom.moreToggle) dom.moreToggle.disabled = deleting;
+    if (deleting) closeComposerMore();
+    if (dom.attachImage) dom.attachImage.disabled = unavailable || deleting;
     if (dom.newChat) {
       const showNewChat = Boolean(selectedProject && conversationHasOpenSession(state));
       dom.newChat.hidden = !showNewChat;
@@ -2577,11 +3070,11 @@ export function installConversationMode({
                   ? '↑↓ 选择，Tab 补全，Enter 执行'
                   : deleting
                     ? '正在删除历史对话，暂时不能发送'
-                    : busy
-                    ? `${provider.label} 正在处理；可继续输入，完成后再发送`
                     : promptState.tooLong
                       ? promptTooLongMessage(promptState.byteLength)
-                      : 'Enter 发送，Shift + Enter 换行';
+                      : busy
+                        ? `${provider.label} 正在处理；Enter 加入待发送队列${queuedItems.length ? `（已排 ${queuedItems.length} 条）` : ''}`
+                        : 'Enter 发送，Shift + Enter 换行';
     }
   }
 
@@ -2604,6 +3097,8 @@ export function installConversationMode({
     renderMentionMenu();
     renderHandoffNote();
     renderApproval();
+    renderQueueBar();
+    renderReviewNotes();
     renderModePicker();
     renderControls();
     syncElapsedTimer();
@@ -3389,40 +3884,34 @@ export function installConversationMode({
     }
   }
 
-  async function send() {
-    const project = selectedProject;
-    const provider = currentProvider();
-    // 菜单被 Escape 收起就是"这次按字面发送"；仍然按斜杠解析会违背提示语。
-    const planned = slashDismissed
-      ? { type: 'prompt', prompt: String(dom.composer?.value || '').trim() }
-      : slashPlan(dom.composer?.value, slashIndex);
-    if (planned.type !== 'prompt') {
-      applySlashPlan(planned);
-      return;
-    }
-    const promptState = inspectConversationPrompt(planned.prompt);
-    const prompt = promptState.prompt
-      || (pendingAttachments.length ? '请查看我粘贴的图片，结合图片回答。' : '');
-    if (!project || !selectedProjectExists() || !prompt || isRunning() || isDeletingHistory() || !providerReady(provider.id) || !listenerReady) return;
+  async function dispatchProjectTurn(project, {
+    prompt,
+    attachments = [],
+    mode = '',
+    allowWrite = false,
+    model = '',
+    effort = '',
+    clearActiveComposer = false,
+  } = {}) {
+    if (!project || destroyed || !listenerReady) return false;
+    const baseState = stateForProject(project.id);
+    if (!baseState || conversationRunning(baseState) || projectIsRunning(project.id)) return false;
+    const runContext = conversationRunContext(baseState);
+    if (!providerReady(runContext.providerId)) return false;
     if (remotePending.has(project.id)) {
       notify?.('手机刚在这个项目发起了一轮，稍等片刻', 'info');
-      return;
-    }
-    if (promptState.tooLong) {
-      syncComposer();
-      dom.composer?.focus();
-      notify?.(promptTooLongMessage(promptState.byteLength), 'error');
-      return;
+      return false;
     }
     if (activeRuns.size + remotePreparingRuns.size >= MAX_PARALLEL_CONVERSATION_RUNS) {
       notify?.(`最多同时处理 ${MAX_PARALLEL_CONVERSATION_RUNS} 个项目，请先等其中一个完成`, 'info');
-      return;
+      return false;
     }
-    resumeLatestOnHistory = false;
-    transcriptRevision += 1;
+    const active = isActiveProject(project.id);
+    if (active) {
+      resumeLatestOnHistory = false;
+      transcriptRevision += 1;
+    }
     const runId = newRunId();
-    const runContext = conversationRunContext(state);
-    const allowWrite = currentModeWrites();
     const runEntry = {
       runId,
       projectId: project.id,
@@ -3438,19 +3927,31 @@ export function installConversationMode({
       changeReports.delete(project.id);
     }
     activeRuns.set(runId, runEntry);
-    const sentAttachments = pendingAttachments;
-    state = startConversationTurn(state, {
+    const sentAttachments = Array.isArray(attachments) ? attachments : [];
+    const nextState = startConversationTurn(baseState, {
       runId,
       projectId: project.id,
       providerId: runContext.providerId,
       prompt,
-      attachments: sentAttachments.map(item => ({ kind: 'image', id: item.id, mime: item.mime, dataUrl: item.dataUrl })),
+      attachments: sentAttachments.map(item => ({
+        kind: 'image',
+        id: item.id,
+        mime: item.mime,
+        dataUrl: item.dataUrl,
+      })),
     });
-    dom.composer.value = '';
-    pendingAttachments = [];
-    renderPendingAttachments();
-    syncComposer();
-    renderState();
+    commitState(project.id, nextState);
+    if (clearActiveComposer && active) {
+      dom.composer.value = '';
+      pendingAttachments = [];
+      projectReviewNotes.delete(project.id);
+      conversationDrafts.delete(project.id);
+      renderPendingAttachments();
+      renderReviewNotes();
+      syncComposer();
+    }
+    if (active) renderState();
+    renderProjects();
     try {
       await runController.start({
         projectId: project.id,
@@ -3458,21 +3959,22 @@ export function installConversationMode({
         runId,
         threadId: runContext.threadId,
         prompt,
-        mode: currentMode(),
+        mode,
         handoffProviderId: runContext.handoffProviderId,
         handoffSessionId: runContext.handoffSessionId,
-        model: currentModel(),
-        effort: currentEffort(),
+        model,
+        effort,
         attachments: sentAttachments.map(item => ({
           id: item.id,
           mime: item.mime,
           dataBase64: dataUrlBase64(item.dataUrl),
         })),
       });
-      if (state.runId === runId && state.status === 'starting') {
-        state = { ...state, status: 'running' };
-        renderState();
+      const current = stateForProject(project.id);
+      if (current?.runId === runId && current.status === 'starting') {
+        if (commitState(project.id, { ...current, status: 'running' })) renderState();
       }
+      return true;
     } catch (error) {
       // await 期间用户可能已切到别的项目：错误必须还给发起这轮的项目，
       // 应用到当前闭包 state 会把失败静默吞掉，让那个项目永远停在"连接中"。
@@ -3490,7 +3992,113 @@ export function installConversationMode({
       }
       renderState();
       renderProjects();
+      return false;
     }
+  }
+
+  async function dispatchNextFollowUp(projectId) {
+    const project = projects.find(item => item.id === projectId);
+    if (!project || projectIsRunning(projectId) || deletingHistory?.projectId === projectId) return false;
+    if (activeRuns.size + remotePreparingRuns.size >= MAX_PARALLEL_CONVERSATION_RUNS) return false;
+    const baseState = stateForProject(projectId);
+    const providerId = conversationRunContext(baseState || {}).providerId;
+    const active = isActiveProject(projectId);
+    let resolvedMode = active ? currentMode() : '';
+    let resolvedWrites = active ? currentModeWrites() : false;
+    if (!active && providerId) {
+      const listed = await invoke('conversation_mode_list', { providerId }).catch(() => []);
+      const entries = Array.isArray(listed) ? listed : [];
+      const stored = String(providerModes[providerId] || '').trim();
+      resolvedMode = entries.some(entry => entry.id === stored) ? stored : '';
+      const modeEntry = entries.find(entry => entry.id === resolvedMode) || entries[0] || null;
+      resolvedWrites = Boolean(modeEntry?.writes);
+    }
+    const item = shiftProjectFollowUp(followUpQueues, projectId);
+    if (!item) return false;
+    const composed = composePromptWithReviewNotes(item.text, item.reviewNotes);
+    const finalPrompt = composed || (item.attachments?.length ? '请查看我粘贴的图片，结合图片回答。' : '');
+    if (!finalPrompt) {
+      if (isActiveProject(projectId)) renderQueueBar();
+      renderProjects();
+      return false;
+    }
+    const started = await dispatchProjectTurn(project, {
+      prompt: finalPrompt,
+      attachments: item.attachments || [],
+      mode: resolvedMode,
+      allowWrite: resolvedWrites,
+      model: modelFor(providerId),
+      effort: effortFor(providerId),
+    });
+    if (!started) {
+      const existing = projectFollowUps(followUpQueues, projectId);
+      followUpQueues.set(projectId, [item, ...existing]);
+    }
+    if (isActiveProject(projectId)) {
+      renderQueueBar();
+      renderControls();
+    }
+    renderProjects();
+    return started;
+  }
+
+  async function send() {
+    const project = selectedProject;
+    const provider = currentProvider();
+    // 菜单被 Escape 收起就是"这次按字面发送"；仍然按斜杠解析会违背提示语。
+    const planned = slashDismissed
+      ? { type: 'prompt', prompt: String(dom.composer?.value || '').trim() }
+      : slashPlan(dom.composer?.value, slashIndex);
+    if (planned.type !== 'prompt') {
+      if (isRunning()) {
+        notify?.('当前对话正在处理中，请等这一轮结束后再执行斜杠指令', 'info');
+        return;
+      }
+      applySlashPlan(planned);
+      return;
+    }
+    const reviewNotes = currentReviewNotes();
+    const composedText = composePromptWithReviewNotes(planned.prompt, reviewNotes);
+    const promptState = inspectConversationPrompt(composedText);
+    const prompt = promptState.prompt
+      || (pendingAttachments.length ? '请查看我粘贴的图片，结合图片回答。' : '');
+    if (!project || !selectedProjectExists() || !prompt || isDeletingHistory() || !providerReady(provider.id) || !listenerReady) return;
+    if (promptState.tooLong) {
+      syncComposer();
+      dom.composer?.focus();
+      notify?.(promptTooLongMessage(promptState.byteLength), 'error');
+      return;
+    }
+    if (isRunning()) {
+      const queued = enqueueProjectFollowUp(followUpQueues, project.id, {
+        text: String(planned.prompt || '').trim(),
+        attachments: pendingAttachments,
+        reviewNotes,
+      });
+      if (!queued.ok) {
+        if (queued.reason === 'limit') notify?.(`待发送队列最多保留 ${MAX_QUEUED_FOLLOW_UPS} 条消息`, 'info');
+        return;
+      }
+      dom.composer.value = '';
+      pendingAttachments = [];
+      projectReviewNotes.delete(project.id);
+      conversationDrafts.delete(project.id);
+      renderPendingAttachments();
+      renderReviewNotes();
+      renderQueueBar();
+      renderProjects();
+      syncComposer();
+      return;
+    }
+    await dispatchProjectTurn(project, {
+      prompt,
+      attachments: pendingAttachments,
+      mode: currentMode(),
+      allowWrite: currentModeWrites(),
+      model: currentModel(),
+      effort: currentEffort(),
+      clearActiveComposer: true,
+    });
   }
 
   async function cancelAcceptedRun(runId, projectId) {
@@ -3854,7 +4462,20 @@ export function installConversationMode({
       if (renderMode === 'deferred' && stillRunning) scheduleRender();
       else if (renderMode === 'immediate') renderState();
     }
-    if (wasRunning && !stillRunning) finishRun(entry, nextState);
+    if (wasRunning && !stillRunning) {
+      finishRun(entry, nextState);
+      const forceSendAfterStop = sendQueuedOnStop.delete(entry.projectId) && envelope.kind === 'cancelled';
+      if ((forceSendAfterStop || shouldAutoDispatchFollowUp(envelope.kind, nextState))
+        && !deleteAfterRun.has(entry.projectId)
+        && projectFollowUps(followUpQueues, entry.projectId).length > 0) {
+        queueMicrotask(() => {
+          if (!destroyed) void dispatchNextFollowUp(entry.projectId);
+        });
+      } else if (active) {
+        renderQueueBar();
+        renderControls();
+      }
+    }
     // 后台项目的审批只改它自己那份状态，上面的分支不会重画列表；
     // 不在这里补一次，侧栏就永远不会亮起"等你批准"。
     if (!active && Boolean(previousState.approval) !== Boolean(nextState.approval)) {
@@ -3987,6 +4608,15 @@ export function installConversationMode({
       onPick: startChatWith,
     });
   });
+  dom.openTerminal?.addEventListener('click', () => {
+    if (dom.openTerminal.disabled || !selectedProject || !onOpenInTerminal) return;
+    const context = conversationRunContext(state);
+    void onOpenInTerminal({
+      projectId: selectedProject.id,
+      providerId: context.providerId || currentProvider().id,
+      threadId: context.threadId || '',
+    });
+  });
   dom.handoff?.addEventListener('click', () => {
     if (dom.handoff.disabled) return;
     const source = currentProvider();
@@ -4045,7 +4675,7 @@ export function installConversationMode({
     }
     const snippet = snippets.find(item => String(item.id || '') === dom.snippetSelect.value);
     dom.snippetSelect.value = '';
-    if (!snippet || !dom.composer || isRunning()) return;
+    if (!snippet || !dom.composer) return;
     dom.composer.value = [dom.composer.value.trim(), String(snippet.content || '').trim()]
       .filter(Boolean)
       .join('\n\n');
@@ -4242,6 +4872,9 @@ export function installConversationMode({
           || projectId === selectedProject?.id) return;
         conversationStates.delete(projectId);
         conversationDrafts.delete(projectId);
+        projectReviewNotes.delete(projectId);
+        followUpQueues.delete(projectId);
+        sendQueuedOnStop.delete(projectId);
         lastRunSummary.delete(projectId);
         changeReports.delete(projectId);
       });
@@ -4285,6 +4918,29 @@ export function installConversationMode({
     },
     refreshHistory,
     refreshProjectContext,
+    async openProjectSession({ projectId, providerId = '', sessionId = '' } = {}) {
+      if (!projectId) return false;
+      selectProject(projectId);
+      if (isRunning()) {
+        dom.composer?.focus?.();
+        return true;
+      }
+      const cleanTool = String(providerId || '').trim().toLowerCase();
+      const cleanId = String(sessionId || '').trim();
+      if (cleanTool && cleanId) {
+        const provider = conversationProvider(cleanTool);
+        await openHistory({
+          tool: cleanTool,
+          id: cleanId,
+          label: provider.label,
+          key: conversationHistoryKey({ tool: cleanTool, id: cleanId }),
+        });
+      } else if (cleanTool && providerReady(cleanTool) && !conversationHasOpenSession(state)) {
+        startChatWith(cleanTool);
+      }
+      dom.composer?.focus?.();
+      return true;
+    },
     focusComposer() { dom.composer?.focus(); },
     isRunning,
     destroy() {

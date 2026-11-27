@@ -24,13 +24,13 @@
 - **按项目识别 `/` 命令** — 支持 Roster 自己的 `/model`、按能力出现的 `/effort`、`/new`、`/help`，也会发现当前项目、当前 CLI 的 skill/自定义命令；真正启动前由后端再次发现并核对，失效或跨 CLI 的命令直接拒绝
 - **手机预览** — 在对话中直接打开项目文本/Markdown、图片和受支持的小视频链接；媒体读取有界且需鉴权，过期图片可重新载入历史获取，关闭预览时释放资源。不提供完整 PDF/Office 查看器。Codex 本地模型目录为空时也会通过只读 App Server 接口获取可选模型，失败可在原入口重试。
 - **项目管理** — 添加、编辑、删除项目
-- **运行环境（可选）** — 可选本地电脑 / 服务器，也可暂不设置
-- **服务器管理** — 配置 SSH 服务器（IP、端口、用户名、密码/秘钥登录方式）
 - **分组管理** — 项目分组，侧边栏展开/折叠，点击定位，分组就地重命名（hover → 铅笔，组内项目一起迁移）
 - **内置终端** — 应用内底部抽屉多标签终端，集中管理所有会话；支持文件树导览、文件预览与编辑、配色主题、字号调整、拖拽插路径；关标签前先确认并提醒让 AI 更新记忆（详见下方[内置终端使用](#内置终端使用)）
 - **多 AI CLI 启动** — 项目卡片一键在项目目录启动 **Claude / Grok / Codex / opencode / agy / Qwen / MiMo Code / Command Code / pi / Kilo**，标签上有工具色标区分。打开时先聚焦该工具已在跑的标签，否则续接最近一次磁盘会话；没有历史才新开
 - **项目历史** — 展开卡片即可搜索、预览、续接或删除各家 CLI 磁盘会话；运行中只对齐明确续接
-- **开一套 / 开协作** — 一键打开 Claude + Codex + Grok 主从三窗；协作可从已安装 CLI 中单选一个大脑、多选一个或多个干活终端，共用 `.vibe/orchestra/`
+- **开协作** — 可从本机已安装 CLI 中单选一个大脑、多选一个或多个干活终端，共用 `.vibe/orchestra/` 协同推进
+- **对话内 Diff 审阅与逐行批注** — 在对话工作台点击改动文件即可打开只读 Git 改动对比，点击任意代码行附加行级审阅意见，发送时自动汇总行号与意见给助手
+- **运行中消息队列与双模式互跳** — 当前轮处理期间可继续排队后续补充（仅在正常完成后自动接力，报错/停止时安全暂停）；支持对话顶栏「终端继续」与终端「在对话打开」一键接续同一项目会话
 - **统一记忆到 Claude**（可选）— 项目 `.memory` 链到 Claude 项目记忆，默认关闭，不会自动创建 `CLAUDE.md` / `AGENTS.md`
 - **终端代理** — 顶栏可选开关，新启动的 CLI 带上 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，Clash/Surge 本地端口即可，不必 TUN
 - **会话状态感知** — 终端会话「持续输出后突然安静」即判定 AI 跑完 / 在等你输入，弹桌面通知 + 提示音 + 标签琥珀呼吸点；正盯着看的会话不打扰，工具栏铃铛可开关
@@ -38,13 +38,10 @@
 - **会话恢复** — 记住上次终端标签布局（目录 + CLI），重开应用询问是否恢复；Claude、OpenCode、Grok、Qwen、MiMo Code 与 Kilo 用 `--continue` 接回最近对话，Codex 在原项目目录用 `resume --last`。Pi 与 Command Code 会先按项目查历史，再用完整会话 ID 执行 `pi --session <id>` 或 `cmd --session <id>`；从历史列表指定会话时：Qwen 用 `qwen --resume <id>`、MiMo Code 用 `mimo --session <id>`、Kilo 用 `kilo --session <id>`
 - **Prompt 片段库** — 存常用 Prompt/命令；开发模式可管理并注入终端，对话工作台可直接选一条放入输入框，始终不会代替用户发送，数据存于 `snippets.json`
 - **跨 CLI 交接** — 任意一家已登记 CLI 都能把当前项目的最新会话和 Git 现场交给另一家已安装 CLI，例如 Grok 交给 Claude，来源会话保持不动
-- **恢复现场** — 项目卡片历史图标，一张速览接回上次工作：git 概览 + 最近提交 + 改动文件 + CLAUDE.md 摘要 + 上次启动的 CLI；底部一键打开终端 / Claude
-- **限流用量（零 Node）** — 只显示本机已安装且具备对应用量后端能力的 Claude/Codex/Grok/OpenCode/Command Code 标签。应用启动和窗口重新聚焦时维护安装结果；打开面板直接复用。手动刷新会显示明确状态、重查安装与平台能力，并绕过各家的普通 60 秒缓存。Claude 走官方 `api/oauth/usage`（5 小时 / 7 天）；Codex 走本机 `codex app-server` 的 `account/rateLimits/read`；Grok 通过官方本机 `grok agent stdio` 进程查询 `x.ai/billing`，实时返回周/月百分比、重置时间与订阅档位，不创建对话、也不发送模型请求；OpenCode Go 读取 OpenCode 自己 `auth.json` 里的 key，调用官方 `GET /zen/go/v1/usage` 拿 5 小时 / 周 / 月百分比（配了自定义 `opencode-go` 网关时跳过）；Command Code 读取它自己 `~/.commandcode/auth.json` 里的 key，调用官方 `/alpha/billing/credits` 与 `/alpha/billing/subscriptions`，显示 5 小时 / 每周窗口、计划档位和本期额度余额（配了自定义 `COMMANDCODE_API_URL` 时跳过）。Roster 不读取 Grok 凭据；只有实时 ACP 查询失败时，macOS/Linux 才会把 CLI 的有界本地 billing 快照作为明确标记的旧数据兜底
-- **菜单栏托盘** — macOS 菜单栏可打开应用、打开日志或退出，不再显示用量；额度在会话顶栏、紧挨当前助手
+- **菜单栏托盘** — macOS 菜单栏可打开应用、打开日志或退出
 - **终端上下文 %** — Claude 会话标签显示 `NN%` 上下文占用（读启动横幅判窗口大小 + transcript 估算，≥70% 橙、≥90% 红），新会话发话前为 0
 - **扫描导入** — 扫描目录批量导入 git 项目（自动读取 remote、按路径去重）
 - **搜索过滤** — 快速搜索项目名称、路径、描述
-- **数据导出** — 导出项目数据为 Excel 文件
 - **跨平台** — macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 - **本地存储** — 数据自动保存到本地 JSON 文件
 
@@ -54,8 +51,6 @@
 - 本地路径
 - 远端仓库地址
 - 项目分组
-- 运行环境（可选：本地电脑 / 服务器）
-- 服务器关联
 - 项目描述
 
 ## 对话工作台使用
@@ -191,7 +186,6 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **前端**: HTML/CSS/JavaScript (Vanilla)
 - **后端**: Rust + Tauri v2
 - **数据存储**: JSON 文件
-- **Excel 导出**: rust_xlsxwriter
 - **内置终端**: portable-pty (真实 PTY，跨平台；Windows 走 ConPTY/PowerShell) + xterm.js (vendor)
 - **文件预览与编辑**: highlight.js（高亮）/ marked（Markdown）/ DOMPurify（净化），均 vendor，无 CDN 依赖；Rust 后端负责冲突检测与原子保存
 
@@ -207,7 +201,6 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
   首次启动自动从 `~/.vibe-coding-manage/` 和更早的 Application Support 目录迁移。核心文件：
   - `projects.json` — 项目数据
-  - `servers.json` — 服务器配置
 
 ## 下载
 

@@ -24,13 +24,13 @@ Only one instance may use each data directory. `pnpm dev` or `pnpm build:dev` cr
 - **Project-aware slash commands** — use Roster actions such as `/model`, `/effort` where supported, `/new`, and `/help`, plus skills/custom commands discovered for the current project and current CLI. The backend rediscovers the selection immediately before launch and rejects stale or cross-provider commands
 - **Phone previews** — open linked project text/Markdown, raster images and supported small videos directly in the conversation. Media stays bounded and authenticated, expired images can be reloaded from history, and closing a preview releases its resources. PDF/Office documents are not rendered as full document viewers. Codex model selection also falls back to read-only App Server discovery when its local catalog is empty, with a visible retry action if discovery fails.
 - **Project management** — add, edit, delete projects
-- **Run target (optional)** — local machine / server, or leave it unset
-- **Server management** — configure SSH servers (host, port, user, password/key login method)
 - **Grouping** — group projects, collapsible sidebar, click to locate, rename a group inline (hover → pencil; all projects in it move together)
 - **Built-in terminal** — in-app bottom-drawer tabbed terminal managing all sessions; file tree, file preview and editing, color themes, font size, drag-to-insert path; closing a tab asks first and reminds you to let the AI update its memory (see [Using the terminal](#using-the-built-in-terminal))
 - **Multi AI CLI launch** — start **Claude / Grok / Codex / opencode / agy / Qwen / MiMo Code / Command Code / pi / Kilo** in a project directory from the project card, with a tool badge on the tab. Opening a CLI focuses a running tab for that tool, otherwise it resumes the latest on-disk session; a new session starts only when there is no history
 - **Project history** — expand a card to search, preview, resume, or delete each CLI's on-disk sessions; running tabs only match an explicit continue/resume
-- **Open a set / Collaborate** — one click opens Claude + Codex + Grok in a three-pane main layout; Collaborate lets you choose one installed CLI as the brain and one or more others as workers sharing `.vibe/orchestra/`
+- **Collaborate** — choose one installed CLI as the brain and one or more others as workers sharing `.vibe/orchestra/`
+- **In-chat Git diff & line review notes** — click any changed file in Conversation mode to inspect its read-only unified Git diff, attach line-anchored review notes, and batch them into the next prompt
+- **Mid-run message queue & Chat ↔ Terminal continuity** — queue follow-up messages while a turn is running (auto-sent only on clean completion, paused on errors/stops), and jump between Conversation mode and Developer terminal on the same session in one click
 - **Unify memory to Claude** (opt-in) — a project `.memory` symlink to Claude's project memory store; off by default, never auto-creates `CLAUDE.md` / `AGENTS.md`
 - **Terminal proxy** — optional header switch writes `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` into newly started CLI terminals so a local Clash/Surge port works without TUN
 - **Session attention awareness** — when a terminal session goes quiet after a burst of output (an AI CLI likely finished or is waiting for input), you get a desktop notification + chime + an amber pulsing dot on the tab; the session you're actively watching won't interrupt you, and a bell icon in the toolbar toggles it
@@ -38,13 +38,10 @@ Only one instance may use each data directory. `pnpm dev` or `pnpm build:dev` cr
 - **Session restore** — the terminal remembers your tab layout (dir + CLI per tab) and offers to restore it on next launch; Claude, OpenCode, Grok, Qwen, MiMo Code, and Kilo use `--continue`, while Codex uses `resume --last` in the saved project directory. Pi and Command Code restore by looking up the project's history and resuming with its full session ID via `pi --session <id>` or `cmd --session <id>`; specific Qwen, MiMo Code, and Kilo history rows use `qwen --resume <id>`, `mimo --session <id>`, and `kilo --session <id>`
 - **Prompt/snippet library** — keep reusable prompts/commands; manage and inject them in Developer mode or place one into the conversation composer. Insertion never sends automatically, and data stays in `snippets.json`
 - **Cross-CLI handoff** — from any running registered CLI tab, review that tool's latest project conversation plus the current Git state, edit the handoff draft, then open any other installed CLI to continue without modifying the source session
-- **Restore context** — a history icon on each project card opens a one-glance snapshot to resume work: git overview + recent commits + changed files + CLAUDE.md summary + the CLI you last launched there; footer buttons jump back in (open terminal / Claude)
-- **Rate-limit usage (no Node)** — only locally installed Claude/Codex/Grok/OpenCode/Command Code tabs whose usage backend is available are shown. Installation is detected at startup and on window focus; opening the panel reuses that result immediately. Manual Refresh visibly rechecks installation/capabilities and bypasses each provider's normal 60-second cache. Claude uses the official `api/oauth/usage` endpoint (5-hour / 7-day); Codex uses the local `codex app-server` `account/rateLimits/read` RPC; Grok asks the official local `grok agent stdio` process for `x.ai/billing`, which returns the current weekly/monthly percentage, reset time, and subscription tier without creating a conversation or sending a model prompt; OpenCode Go reads the key OpenCode itself stored in `auth.json` and calls the official `GET /zen/go/v1/usage` for 5-hour/weekly/monthly percentages (custom `opencode-go` gateways are skipped); Command Code reads the key in its own `~/.commandcode/auth.json` and calls the official `/alpha/billing/credits` + `/alpha/billing/subscriptions`, showing the 5-hour and weekly windows, the plan, and this period's credit balance (a custom `COMMANDCODE_API_URL` is skipped). Roster never reads Grok credentials; if that live ACP query fails, macOS/Linux can still show the CLI's bounded local billing snapshot as explicitly labelled stale data
-- **Menu-bar tray** — a macOS menu-bar item opens the app, opens the log, or quits. It does not show usage; quota belongs next to the current assistant in the conversation header
+- **Menu-bar tray** — a macOS menu-bar item opens the app, opens the log, or quits
 - **Terminal context %** — Claude tabs show an `NN%` context-window badge (window size read from the startup banner, fill estimated from the transcript; amber ≥70%, red ≥90%); 0 before the first turn of a new session
 - **Scan & import** — batch-import git projects from a directory (auto-reads remote, dedups by path)
 - **Search** — quickly filter by name, path, description
-- **Export** — export project data to Excel
 - **Cross-platform** — macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 - **Local storage** — data saved to local JSON files
 
@@ -54,8 +51,6 @@ Only one instance may use each data directory. `pnpm dev` or `pnpm build:dev` cr
 - Local path
 - Remote repository URL
 - Group
-- Run target (optional: local / server)
-- Server association
 - Description
 
 ## Using the conversation workspace
@@ -192,7 +187,6 @@ For manual layered-character QA, run `python3 -m http.server 4174 --bind 127.0.0
 - **Frontend**: HTML/CSS/JavaScript (Vanilla)
 - **Backend**: Rust + Tauri v2
 - **Storage**: JSON files
-- **Excel export**: rust_xlsxwriter
 - **Built-in terminal**: portable-pty (real PTY, cross-platform; ConPTY/PowerShell on Windows) + xterm.js (vendored)
 - **File preview/editing**: highlight.js (highlighting) / marked (Markdown) / DOMPurify (sanitizing), all vendored with no CDN dependency; the Rust backend handles conflict detection and atomic saves
 
@@ -208,7 +202,6 @@ The project root contains `CLAUDE.md`, `AGENTS.md`, and `opencode.json` — thes
 
   首次启动自动从 `~/.vibe-coding-manage/` 和更早的 Application Support 目录迁移。核心文件：
   - `projects.json` — project data
-  - `servers.json` — server config
 
 ## Download
 
