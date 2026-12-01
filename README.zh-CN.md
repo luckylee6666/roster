@@ -10,7 +10,7 @@
 
 <p align="center">多 AI CLI 指挥台桌面应用，基于 Tauri v2 构建。</p>
 
-最新版本：**v1.9.9** — 新增 Kilo CLI 对话、终端启动与会话历史；修复项目较多时侧栏裁切，以及回车确认输入法候选字时误发送。详情见[更新日志](CHANGELOG.md)。
+最新版本：**v1.10.0** — 升级对话工作台（行级 Git Diff 审阅批注、运行中消息队列、气泡内联步骤摘要与终端一键互跳），移除看用量并精简开发模式冗余入口，修复终端鼠标交互模式下拖选文字及标签栏压扁/裁切问题。详情见[更新日志](CHANGELOG.md)。
 
 ## 功能特性
 
@@ -99,7 +99,7 @@ macOS 下 Codex 后台会沿用已启用的系统 HTTPS 代理，显式 Roster/�
 - 面板左上「＋」开一个空白终端（不跑任何 CLI）
 - 前提：对应 CLI（`claude` / `grok` / `codex` / `opencode` / `agy` / `qwen` / `mimo` / `cmd` / `pi` / `kilo`；Windows 上 Command Code 是 `cmdc`）需已安装并在 PATH 中（终端走登录 shell，能找到）
 
-**文字选择与 CLI 鼠标操作（未发布）**
+**文字选择与 CLI 鼠标操作**
 - 普通拖动可选中文字；CLI 开启鼠标交互后也保持可选。macOS 选中后按 `⌘C` 复制。
 - 点击或拖动 CLI 内的交互控件时，按住 `Option`（macOS）或 `Alt`（Windows）；滚轮仍可直接滚动。
 

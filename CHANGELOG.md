@@ -2,10 +2,19 @@
 
 All notable changes to this project are documented here. 本项目的更新记录如下。
 
-## Unreleased / 未发布
+## v1.10.0
 
-- Keep ordinary text selection available in the developer terminal when a CLI enables mouse reporting. Hold Option/Alt to send clicks or drags to the CLI; wheel scrolling is preserved.
-- 修复开发终端在 CLI 开启鼠标上报后拖动无法选中文字的问题；普通拖动选择文字，Option/Alt 加点击或拖动操作 CLI，滚轮行为保留。
+### English
+
+- **Conversation workspace upgrades.** Click any changed file in the project context or turn-change list to inspect a read-only, bounded unified Git diff (with a one-click toggle to full-file preview), attach line-anchored review notes that batch into the next prompt, queue follow-up messages while a turn is running (auto-dispatched only on clean completion, paused on errors/stops), view compact collapsible step/activity summaries inline inside assistant messages with live running/approval/queue badges in the project sidebar, and jump directly between Conversation mode and Developer terminal on the same project session.
+- **Developer mode slimming.** Remove the subscription/rate-limit usage module across both workspaces (keeping Claude's local transcript context `%` badge on terminal tabs), along with legacy SSH server management (`servers.json` on disk is left untouched), Excel export (`rust_xlsxwriter`), the project-card restore-context modal (keeping backend `project_context` for Conversation mode), and the fixed three-pane "open a set" card button (keeping flexible multi-CLI Collaborate and Relax/Entertainment modes).
+- **Terminal fixes.** Keep ordinary text selection available in the developer terminal when a CLI enables mouse reporting (hold Option/Alt to send clicks or drags to the CLI; wheel scrolling is preserved). Fix macOS WKWebView tab-bar squishing caused by `scrollbar-width: thin` overriding custom scrollbar height, ensure active tabs scroll fully into view after async branch/context/pane badge updates, and add narrow container-query compacting.
+
+### 中文
+
+- **对话工作台升级。** 点击右侧「项目现场」或「本轮改动」中的文件可直接查看只读、有界的统一 Git Diff（支持一键切换完整文件预览），点击代码行添加行级审阅批注并在发送时自动合并进提示词；支持模型处理期间排队后续跟进消息（仅在上一轮正常完成后自动接力，报错或停止时暂停保留）；将执行步骤与项目动态收纳为助手气泡内联可折叠摘要，并在左侧项目栏展示处理中/待批准/待发状态胶囊；支持对话顶栏「终端继续」与开发终端「对话打开」一键互跳续接当前项目会话。
+- **开发模式精简。** 整体移除双工作台的限流/订阅用量查询模块（保留 Claude 终端标签本地转录的上下文占用百分比），并移除侧栏服务器管理（磁盘既有 `servers.json` 原样保留）、Excel 导出（移除 `rust_xlsxwriter` 依赖）、项目卡片「恢复现场」弹窗（后端 `project_context` 继续供对话模式项目现场使用）及写死三家的「开一套」按钮（保留多选灵活的「开协作」以及轻松/娱乐伴生模式）。
+- **终端交互与适配修复。** 修复开发终端在 CLI 开启鼠标上报后无法拖动选中文字的问题（普通拖动选字，Option/Alt 加点击或拖动操作 CLI，滚轮保留原行为）；修复现代 macOS WKWebView 下 `.terminal-tabs` 因 `scrollbar-width: thin` 产生黑色滚动槽压扁标签高度的问题，并在分支/上下文/分屏徽标异步更新后自动将激活标签完整滚入可视区，避免右侧徽标与关闭键被遮挡。
 
 ## v1.9.9
 

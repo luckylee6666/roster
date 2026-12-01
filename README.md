@@ -10,7 +10,7 @@
 
 <p align="center">A desktop command center for multiple AI CLIs, built with Tauri v2.</p>
 
-Latest release: **v1.9.9** — adds Kilo CLI conversations, terminal launch and session history; fixes project sidebar clipping and accidental sends when confirming input-method candidates. See the [changelog](CHANGELOG.md) for details.
+Latest release: **v1.10.0** — adds in-chat Git diff line review notes, mid-run follow-up queueing, inline collapsible turn steps, and one-click Chat ↔ Terminal continuity; slims down Developer mode by removing usage quota and legacy entries; fixes terminal text selection under mouse reporting and tab-bar squishing/clipping. See the [changelog](CHANGELOG.md) for details.
 
 ## Features
 
@@ -101,7 +101,7 @@ A bottom-drawer terminal — open it from a project card's Open CLI buttons or t
 - The **+** at the top-left opens a blank terminal (no CLI)
 - Prerequisite: the corresponding CLI (`claude` / `grok` / `codex` / `opencode` / `agy` / `qwen` / `mimo` / `cmd` / `pi` / `kilo`; Command Code uses `cmdc` on Windows) must be installed and on your PATH (the terminal uses a login shell, so it will find them)
 
-**Text selection and CLI mouse interaction (unreleased)**
+**Text selection and CLI mouse interaction**
 - Drag to select terminal text even when the CLI enables mouse interaction. On macOS, press `⌘C` to copy the selection.
 - Hold `Option` on macOS or `Alt` on Windows to click or drag interactive controls inside the CLI. Wheel scrolling works without a modifier.
 

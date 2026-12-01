@@ -1909,8 +1909,7 @@ fn configured_context_window(cwd: &str) -> Option<u64> {
         }
     }
 
-    claude_user_env_value(CONTEXT_WINDOW_ENV)
-        .and_then(|value| parse_context_window_value(&value))
+    claude_user_env_value(CONTEXT_WINDOW_ENV).and_then(|value| parse_context_window_value(&value))
 }
 
 /// Claude Code 把项目路径编码成 ~/.claude/projects 下的目录名：`/`、`\` 和 `.` 都替换为 `-`。

@@ -116,8 +116,7 @@ fn run_git_bounded(cwd: &Path, args: &[&str], max_bytes: usize) -> Result<(bool,
 }
 
 fn build_untracked_diff(file_path: &Path, rel_path: &str) -> Result<ConversationFileDiff, String> {
-    let meta = fs::symlink_metadata(file_path)
-        .map_err(|_| "文件不存在或无法读取".to_string())?;
+    let meta = fs::symlink_metadata(file_path).map_err(|_| "文件不存在或无法读取".to_string())?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err("只能预览项目内的普通文件".into());
     }
@@ -184,8 +183,11 @@ pub fn read_project_git_diff(
     }
     let rel = validate_relative_repo_path(&canonical_root, relative_path)?;
 
-    let (in_repo, worktree_out) =
-        run_git_bounded(&canonical_root, &["rev-parse", "--is-inside-work-tree"], 128)?;
+    let (in_repo, worktree_out) = run_git_bounded(
+        &canonical_root,
+        &["rev-parse", "--is-inside-work-tree"],
+        128,
+    )?;
     if !in_repo || String::from_utf8_lossy(&worktree_out).trim() != "true" {
         return Err("当前项目不是 Git 仓库".into());
     }
@@ -196,22 +198,36 @@ pub fn read_project_git_diff(
         4096,
     )?;
     let porcelain = String::from_utf8_lossy(&porcelain_raw);
-    let is_untracked = porcelain
-        .lines()
-        .any(|line| line.starts_with("?? "));
+    let is_untracked = porcelain.lines().any(|line| line.starts_with("?? "));
     if is_untracked {
         return build_untracked_diff(&canonical_root.join(&rel), &rel);
     }
 
     let (head_ok, mut diff_raw) = run_git_bounded(
         &canonical_root,
-        &["diff", "--no-ext-diff", "--no-color", "-U4", "HEAD", "--", &rel],
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "-U4",
+            "HEAD",
+            "--",
+            &rel,
+        ],
         MAX_DIFF_BYTES,
     )?;
     if !head_ok {
         let (_, staged_raw) = run_git_bounded(
             &canonical_root,
-            &["diff", "--no-ext-diff", "--no-color", "-U4", "--cached", "--", &rel],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-color",
+                "-U4",
+                "--cached",
+                "--",
+                &rel,
+            ],
             MAX_DIFF_BYTES,
         )?;
         if !staged_raw.is_empty() {
@@ -237,7 +253,10 @@ pub fn read_project_git_diff(
     }
 
     let (patch, truncated) = truncate_utf8(&diff_raw, MAX_DIFF_BYTES);
-    if patch.lines().any(|line| line.starts_with("Binary files ") && line.ends_with(" differ")) {
+    if patch
+        .lines()
+        .any(|line| line.starts_with("Binary files ") && line.ends_with(" differ"))
+    {
         return Ok(ConversationFileDiff {
             path: rel,
             status: "binary".into(),
@@ -305,8 +324,16 @@ mod tests {
         git(root, &["add", "."]);
         git(root, &["commit", "-m", "init"]);
 
-        fs::write(root.join("src/app.js"), "const a = 1;\nconst b = 3;\nconst c = 4;\n").unwrap();
-        fs::write(root.join("src/new.js"), "export function hello() {\n  return 'hi';\n}\n").unwrap();
+        fs::write(
+            root.join("src/app.js"),
+            "const a = 1;\nconst b = 3;\nconst c = 4;\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/new.js"),
+            "export function hello() {\n  return 'hi';\n}\n",
+        )
+        .unwrap();
         fs::remove_file(root.join("src/old.js")).unwrap();
 
         let modified = read_project_git_diff(root.to_str().unwrap(), "src/app.js").unwrap();
@@ -348,8 +375,11 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         git(dir.path(), &["init"]);
         fs::write(outside.path().join("secret.txt"), "top-secret\n").unwrap();
-        std::os::unix::fs::symlink(outside.path().join("secret.txt"), dir.path().join("leak.txt"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.txt"),
+            dir.path().join("leak.txt"),
+        )
+        .unwrap();
 
         let err = read_project_git_diff(dir.path().to_str().unwrap(), "leak.txt").unwrap_err();
         assert!(err.contains("符号链接"));

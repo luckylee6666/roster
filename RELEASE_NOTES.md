@@ -1,26 +1,25 @@
 Cross-platform desktop app: macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 跨平台桌面版：macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 
-## Unreleased / 未发布
-
-- Developer-terminal text remains selectable by ordinary dragging when a CLI enables mouse interaction. Hold Option/Alt for CLI clicks and drags; wheel scrolling still works normally. This fix is not included in the published v1.9.9 installers.
-- 开发终端在 CLI 开启鼠标交互后仍可直接拖动选中文字；按住 Option/Alt 点击或拖动可操作 CLI，滚轮正常使用。此修复尚未包含在已发布的 v1.9.9 安装包中。
-
-## What's new in v1.9.9 / 本版更新
+## What's new in v1.10.0 / 本版更新
 
 **English**
 
-- **Kilo CLI support.** Kilo joins Developer mode, the conversation workspace and the phone assistant picker. Launch or resume a terminal, browse/delete project-scoped history, continue a conversation or hand it to another CLI. Conversations default to Kilo's native `plan` agent and also offer `code`, with separate model and reasoning-effort settings. Custom configuration changes refresh the resident process. Install and sign in through Kilo first; local Kilo skills/custom slash commands are not discovered yet.
-- **All projects remain reachable.** Expanded sidebar groups no longer have a fixed 500px height limit. The sidebar scrolls through the full project list, and long names shrink with an ellipsis.
-- **Input-method confirmation.** Confirming a candidate with Enter no longer sends the conversation or selects a completion entry. The fix covers desktop composition events, WebKit's event ordering and the phone's external-keyboard send shortcut; normal Enter and Shift+Enter behavior is preserved.
-- **Validation scope.** Frontend and Rust tests and strict Clippy passed. The installed Kilo CLI completed plan-mode reading, code-mode writing and session/process reuse against an isolated localhost test model. Real cloud-model authentication and browser visual acceptance remain unverified; browser-tool access was unavailable. Native Intel/Windows interaction checks are still manual.
+- **In-chat Git diff & line review notes.** Click changed files in the project context or turn-change report to inspect read-only, bounded unified diffs (toggleable with full-file preview), attach `path:line` review comments, and send them as structured revision instructions.
+- **Mid-run follow-up queue & inline step summaries.** Keep typing and queueing follow-up messages while an assistant is working; queued items auto-dispatch only after a clean completion and pause safely on errors, stops, or approval prompts. Turn plans and activities collapse cleanly inline inside assistant bubbles, while the project sidebar shows live running, approval, and queue status badges.
+- **One-click Chat ↔ Terminal continuity.** Jump from the conversation header straight into a matching or resumed Developer-mode terminal, or open a project terminal session directly in Conversation mode.
+- **Leaner Developer mode.** Removed the rate-limit/subscription usage module (keeping Claude's local transcript context `%` badge on terminal tabs), legacy SSH server management (existing `servers.json` on disk is untouched), Excel export, the card restore-context modal, and the fixed three-pane "open a set" shortcut; Collaborate, Relax, and Entertainment modes remain intact.
+- **Terminal text selection & tab-bar fixes.** Ordinary dragging now selects text even when a CLI enables mouse interaction (hold Option/Alt for CLI clicks/drags). Fixed macOS WKWebView scrollbar gutter squishing and rightmost active-tab branch/close-button clipping.
+- **Validation scope.** Automated frontend (581/581), Rust (291 passed, 9 ignored), strict Clippy, `cargo fmt --check`, and headless Chromium terminal-selection checks passed. Native macOS WKWebView visual verification for the new conversation/tab-bar UI and Windows hardware interaction checks remain manual.
 
 **中文**
 
-- **接入 Kilo CLI。** 开发模式、对话工作台和手机助手列表均可使用 Kilo。支持终端启动与续接、按项目隔离的历史浏览/删除、连续对话及跨 CLI 交接。默认使用 Kilo 原生 `plan`，也可选择 `code`，模型与推理强度分别设置；自定义配置变化时重新建立常驻进程。需先在本机安装并登录 Kilo；暂不发现其本地 skill/自定义斜杠命令。
-- **项目列表完整可达。** 展开的侧栏分组不再受 500px 固定高度限制，全部项目可随侧栏滚动访问，长项目名正常收缩省略。
-- **输入法确认不误发送。** 回车确认候选字时不再发送对话或执行补全选择，覆盖桌面组合输入、WebKit 事件顺序和手机外接键盘发送快捷键；保留正常 Enter 和 Shift+Enter 行为。
-- **验收范围。** 前端、Rust 测试与严格 Clippy 通过；真实安装的 Kilo CLI 在隔离配置和本机测试模型下跑通 plan 读取、code 写入、磁盘会话恢复及同进程续聊。真实云模型认证与浏览器视觉验收尚未完成，浏览器工具访问不可用；原生 Intel/Windows 交互仍需人工核对。
+- **对话内只读 Git Diff 与逐行审阅批注。** 点击「项目现场」或「本轮改动」文件即可查看统一改动对比（可一键切完整文件），点击任意代码行添加带精确行号的批注筹码，发送时自动汇总给助手。
+- **运行中消息队列与气泡内联步骤。** 助手处理期间可继续输入并加入待发队列，仅在上一轮正常完成后自动接力发送，遇到报错、停止或待审批时安全暂停保留；执行步骤与动态收敛到助手气泡顶部可折叠摘要，左侧项目栏醒目展示处理中/待批准/待发胶囊。
+- **对话与终端一键互跳。** 对话顶栏新增「终端继续」，开发终端工具栏与分屏头新增「对话打开」，按当前项目与会话 ID 无缝双向切换。
+- **移除看用量并精简开发模式。** 整体移除限流/订阅用量查询模块（保留 Claude 终端标签本地上下文百分比），同时精简服务器管理（磁盘既有 `servers.json` 保留不动）、Excel 导出、卡片「恢复现场」弹窗与固定三窗「开一套」，完整保留「开协作」及轻松/娱乐伴生模式。
+- **修复终端拖动选字与标签栏适配。** CLI 开启鼠标交互后仍可直接拖动选字（按住 Option/Alt 操作 CLI，滚轮不变）；修复 macOS WKWebView 下标签栏黑条压扁高度以及异步分支徽标撑宽后右侧按钮被裁切的问题。
+- **验收范围。** 前端 581/581、Rust 291/291（9 ignored）、严格 Clippy、`cargo fmt --check` 及终端拖选无头 Chromium 行为回归均已通过；新对话交互与标签栏在原生 WKWebView 下的视觉点验及 Windows 实机交互仍需人工核对。
 
 ## Phone remote / 手机远程
 
@@ -32,7 +31,7 @@ Security: LAN + PIN over plain HTTP, private-network and Tailscale peers only �
 
 ## Android app / 安卓 App
 
-`Roster-Remote_1.9.9_android.apk` is our own small Android shell for the phone remote (source in `mobile-android/`, package `com.lucky.roster.remote`). The UI comes from your computer, so updating the desktop app is what brings phone fixes; reinstalling the APK is optional. / `Roster-Remote_1.9.9_android.apk` 是我们自己的安卓外壳 App（源码在 `mobile-android/`，包名 `com.lucky.roster.remote`）。界面由电脑提供，手机端的修复靠更新电脑上的 Roster 生效，APK 不重装也行。
+`Roster-Remote_1.10.0_android.apk` is our own small Android shell for the phone remote (source in `mobile-android/`, package `com.lucky.roster.remote`). The UI comes from your computer, so updating the desktop app is what brings phone fixes; reinstalling the APK is optional. / `Roster-Remote_1.10.0_android.apk` 是我们自己的安卓外壳 App（源码在 `mobile-android/`，包名 `com.lucky.roster.remote`）。界面由电脑提供，手机端的修复靠更新电脑上的 Roster 生效，APK 不重装也行。
 
 1. Download the APK on the phone and allow installing from this source when asked / 手机下载 APK，按提示允许安装未知来源应用
 2. It is signed with a debug key for sideloading, so the system may warn that the app is unrecognised — choose to install anyway / 用调试证书签名、供侧载安装，系统可能提示来源未知，选「仍然安装」
