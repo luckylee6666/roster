@@ -14,6 +14,12 @@ import {
 import { installThemePointer } from './terminal-theme-pointer.js';
 import { installTerminalCharacterTheme } from './terminal-theme-character.js';
 import { seedThemePresets } from './terminal-theme-presets.js';
+import {
+  MAX_WEBGL_CONTEXT_LOSSES,
+  desiredWebglSessionIds,
+  diffWebglSessions,
+  shouldUseTransparentTerminal,
+} from './terminal-webgl-utils.js';
 import { CLI_TOOLS, CLI_TOOL_IDS, cliDisplayLabel, installedCliTools, normalizeInstalledCliIds } from './cli-tools.js';
 import {
   cliCommandName,
@@ -345,6 +351,7 @@ function installApplicationSurfaces() {
       offerTerminalSessionRestore();
       requestAnimationFrame(() => {
         characterTheme?.setDockOpen(termEl.dock.classList.contains('active'));
+        syncVisibleSessionWebgl({ forceClearAtlas: true });
         scheduleFitVisibleSessions(true);
       });
       return true;
@@ -352,6 +359,7 @@ function installApplicationSurfaces() {
     onViewChange: view => {
       if (view === 'conversation') {
         projectVideoPreview.pause();
+        syncVisibleSessionWebgl();
         // 开发模式里的 CLI 可能刚把旧会话继续写成了最新会话。切回对话模式时
         // 重新读磁盘历史，不能沿用上一次进入该工作台时的排序。
         void conversationController?.refreshHistory();
@@ -2376,7 +2384,10 @@ function bind() {
   // 窗口重新获得焦点时，正在看的会话就别再亮"需要关注"了 + 刷新 git 状态
   let gitFocusTimer = null;
   window.addEventListener('focus', () => {
-    if (activeSession && developerTerminalVisible()) clearAttention(activeSession);
+    if (activeSession && developerTerminalVisible()) {
+      clearAttention(activeSession);
+      scheduleVisibleAtlasRefresh();
+    }
     if (restoreTerminalFocus && activeSession && developerTerminalVisible()) {
       requestAnimationFrame(() => sessions.get(activeSession)?.term.focus());
     }
@@ -3254,15 +3265,15 @@ function applyThemeDef(def) {
   });
   sessions.forEach(s => {
     clearImageTerminalCellBackgrounds(s.bodyEl);
+    s.term.options.allowTransparency = hasBg;
     s.term.options.theme = def.theme;
     // 仅明确关闭的主题使用常亮光标；切回其他主题时同步恢复闪烁。
     s.term.options.cursorBlink = def.cursorBlink !== false;
-    // 带图主题必须 DOM 渲染：拆掉 WebGL；切回无图主题再装回（恢复防 ghosting）
-    if (hasBg && s.webgl) { try { s.webgl.dispose(); } catch (_) {} s.webgl = null; }
-    else if (!hasBg && !s.webgl) { attachSessionWebgl(s); }
-    clearTermAtlas(s.term);
+    if (hasBg) clearTermAtlas(s.term);
     if (hasBg) scheduleImageCellBackgroundSync(s);
   });
+  // 带图主题拆掉全部 WebGL；切回纯色主题只给当前可见窗格挂回 WebGL 并清图集。
+  syncVisibleSessionWebgl({ forceClearAtlas: !hasBg });
   characterTheme.applyTheme(def.characterScene?.id || '');
   applyTermBackground(def);
 }
@@ -4315,21 +4326,76 @@ function attachWebgl(term, onLost) {
   }
 }
 
+function detachSessionWebgl(session) {
+  if (!session) return;
+  if (session.webglReattachTimer) {
+    clearTimeout(session.webglReattachTimer);
+    session.webglReattachTimer = null;
+  }
+  if (!session.webgl) return;
+  const addon = session.webgl;
+  session.webgl = null;
+  try { addon.dispose(); } catch (_) {}
+}
+
 // 给会话挂 WebGL，并在 GPU 上下文丢失后自动重挂：WKWebView 会在后台/显存紧张时
 // 回收上下文，丢掉后不重挂就会永久退回 DOM 渲染器（选区 ghosting 回来）。连续
 // 丢两次就留在 DOM 兜底，不再反复抢 GPU。
 function attachSessionWebgl(session) {
-  if (session.webgl || (currentThemeDef && currentThemeDef.bg)) return;
+  if (!session || session.webgl || shouldUseTransparentTerminal(currentThemeDef)) return;
+  if ((session.contextLosses || 0) > MAX_WEBGL_CONTEXT_LOSSES) return;
   session.webgl = attachWebgl(session.term, () => {
     session.webgl = null;
     session.contextLosses = (session.contextLosses || 0) + 1;
-    if (session.contextLosses > 2 || !sessions.has(session.id)) return;
-    setTimeout(() => {
+    if (session.contextLosses > MAX_WEBGL_CONTEXT_LOSSES || !sessions.has(session.id)) return;
+    if (session.webglReattachTimer) clearTimeout(session.webglReattachTimer);
+    session.webglReattachTimer = setTimeout(() => {
+      session.webglReattachTimer = null;
       if (!sessions.has(session.id)) return;
-      attachSessionWebgl(session);
-      clearTermAtlas(session.term);
+      syncVisibleSessionWebgl({ forceClearAtlas: true });
     }, 300);
   });
+  if (session.webgl) clearTermAtlas(session.term);
+}
+
+// 只给当前可见的纯色终端窗格（最多 1–4 个）持有 WebGL 上下文，隐藏到后台的标签
+// 立刻释放，避免多标签同时占满 WKWebView GPU 上下文导致纹理图集失效、字符变空白。
+function syncVisibleSessionWebgl({ forceClearAtlas = false } = {}) {
+  const dockActive = Boolean(termEl?.dock?.classList?.contains('active'));
+  const appView = document.documentElement?.dataset?.appView || 'developer';
+  const hasImageTheme = shouldUseTransparentTerminal(currentThemeDef);
+  const visibleIds = visibleTerminalSessionIds(terminalPaneAssignments);
+  const lossCounts = new Map();
+  const activeWebglIds = [];
+  sessions.forEach((s, id) => {
+    if (s.contextLosses) lossCounts.set(id, s.contextLosses);
+    if (s.webgl) activeWebglIds.push(id);
+  });
+  const desired = desiredWebglSessionIds({
+    visibleSessionIds: visibleIds,
+    dockActive,
+    appView,
+    hasImageTheme,
+    contextLossCounts: lossCounts,
+  });
+  const { detach, attach } = diffWebglSessions({ activeWebglIds, desiredWebglIds: desired });
+  // 先释放隐藏标签的 WebGL，再给新可见标签挂载，保证峰值上下文数严格不超过可见窗格数。
+  detach.forEach(id => detachSessionWebgl(sessions.get(id)));
+  attach.forEach(id => attachSessionWebgl(sessions.get(id)));
+  if (forceClearAtlas) {
+    desired.forEach(id => {
+      const s = sessions.get(id);
+      if (s?.webgl) clearTermAtlas(s.term);
+    });
+  }
+}
+
+let lastVisibleAtlasRefreshAt = 0;
+function scheduleVisibleAtlasRefresh() {
+  const now = Date.now();
+  if (now - lastVisibleAtlasRefreshAt < 1000) return;
+  lastVisibleAtlasRefreshAt = now;
+  requestAnimationFrame(() => syncVisibleSessionWebgl({ forceClearAtlas: true }));
 }
 
 async function setTermTheme(key, persist = true) {
@@ -4516,13 +4582,13 @@ function watchDprChange() {
 }
 watchDprChange();
 
-// 页面从后台恢复时清一次图集：WKWebView 后台可能回收 GPU 上下文或留下错位字形。
+// 页面从后台恢复时同步可见 WebGL 并清一次图集：WKWebView 后台可能回收 GPU 上下文或留下空白字形。
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     projectVideoPreview?.pause();
     return;
   }
-  requestAnimationFrame(() => sessions.forEach(s => clearTermAtlas(s.term)));
+  requestAnimationFrame(() => syncVisibleSessionWebgl({ forceClearAtlas: true }));
 });
 
 // ===== 文件树 + 内容预览 =====
@@ -5677,6 +5743,7 @@ function openDock() {
   termEl.fab.classList.add('hidden');
   characterTheme.setDockOpen(true);
   workspaceController?.setDockOpen(true);
+  syncVisibleSessionWebgl({ forceClearAtlas: true });
   requestAnimationFrame(() => applySessionRailHeight());
   scheduleFitVisibleSessions();
 }
@@ -5697,6 +5764,7 @@ function collapseDock() {
   characterTheme.setDockOpen(false);
   workspaceController?.setDockOpen(false);
   themePointer.hide();
+  syncVisibleSessionWebgl();
 }
 
 // 最大化/还原终端抽屉，最大化时占满整个窗口高度、不留顶部白边
@@ -5917,6 +5985,7 @@ function renderTerminalPaneLayout() {
     option.setAttribute('aria-checked', selected ? 'true' : 'false');
   });
   ensureActiveTabVisible();
+  syncVisibleSessionWebgl();
   scheduleFitVisibleSessions();
 }
 
@@ -6074,6 +6143,7 @@ function finalizeSessionClose(id) {
   const historyCwd = invalidateTerminalProjectSessionHistory(session);
   if (activeSession === id) closePreview(true);
   if (session.resizeTimer) clearTimeout(session.resizeTimer);
+  detachSessionWebgl(session);
   try { session.term.dispose(); } catch (_) {}
   session.tabEl.remove();
   session.bodyEl.remove();
@@ -6199,7 +6269,8 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
     scrollback: 5000,
     // CLI 开启鼠标上报时仍让普通拖动选中文字；Option/Alt 才传递点击和拖动，滚轮不受影响。
     mouseEventsRequireAlt: true,
-    allowTransparency: true, // 让半透明终端底透出图片主题背景
+    // 仅图片主题开启透明画布透出壁纸；纯色主题关闭透明合成，降低 WKWebView WebGL 图集异常。
+    allowTransparency: shouldUseTransparentTerminal(currentThemeDef || TERM_THEMES.classic),
     theme: (currentThemeDef || TERM_THEMES.classic).theme,
     // 默认 4.5：会为对比度再生成一批变体字形，配上彩色中文把 WebGL 纹理图集塞爆
     // → 字形错位/残影。设 1 关掉对比度调整，大幅降低图集条目数（修中文花屏的关键）。
@@ -6217,7 +6288,7 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
     onOverflow: () => term.write('\r\n\x1b[33m启动期间输入过多，仅保留前 1MB\x1b[0m\r\n'),
   });
   const session = {
-    term, fit, tabEl, bodyEl, webgl: null, contextLosses: 0, name: label, status: 'running', cwd, tool: autoCmd,
+    term, fit, tabEl, bodyEl, webgl: null, webglReattachTimer: null, contextLosses: 0, name: label, status: 'running', cwd, tool: autoCmd,
     inputBuffer, lastInputAccepted: false,
     paneHeadEl,
     paneIndexEl: paneHeadEl.querySelector('.term-pane-index'),
@@ -6229,7 +6300,6 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
   };
   sessions.set(id, session);
   term.onData(data => { session.lastInputAccepted = inputBuffer.write(data, { atomic: session.pastingInput === true }); });
-  attachSessionWebgl(session);
   term.onRender(renderRange => scheduleImageCellBackgroundSync(session, renderRange));
 
   openDock();
