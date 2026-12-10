@@ -2708,6 +2708,10 @@ body {
   transition: background 0.15s, color 0.15s;
 }
 
+.term-tab[hidden],
+.terminal-switcher-wrap[hidden],
+.term-tab:not(.active) .term-tab-branch { display: none; }
+
 .term-tab:hover {
   background: rgba(255, 255, 255, 0.04);
   color: #e6eaf2;
@@ -3463,8 +3467,7 @@ body {
   .terminal-dock.has-companion {
     --companion-panel-size: clamp(340px, var(--companion-width, 42%), 52vw);
   }
-  .terminal-dock.has-companion .terminal-tree,
-  .terminal-dock.has-companion .terminal-tree + .tree-splitter { display: none; }
+  .terminal-dock.has-companion .terminal-tree { max-width: 23%; }
   .workspace-mode-btn { padding-inline: 6px; }
 }
 
@@ -3761,7 +3764,6 @@ body {
   line-height: 1.45;
 }
 
-/* 终端主体：左文件树 + 右内容 */
 .terminal-main {
   position: relative;
   z-index: 1;
@@ -3778,12 +3780,13 @@ body {
   display: flex;
   flex-direction: column;
   background: #181c24;
-  border-right: 1px solid #2b313d;
+  max-width: 32%;
+  border-left: 1px solid #2b313d;
   overflow: hidden;
 }
 
 .terminal-tree.hidden,
-.terminal-tree.hidden + .tree-splitter {
+.tree-splitter[hidden] {
   display: none;
 }
 

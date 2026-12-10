@@ -120,6 +120,7 @@ test('相对时间和高度收起有稳定回退', () => {
   assert.equal(clampSessionRailHeight(10), SESSION_RAIL_MIN_HEIGHT);
   assert.equal(clampSessionRailHeight(999), SESSION_RAIL_MAX_HEIGHT);
   assert.equal(clampSessionRailHeight(200, 168), SESSION_RAIL_MIN_HEIGHT);
+  assert.equal(clampSessionRailHeight(320, 140), 68);
   assert.equal(clampSessionRailHeight('nope'), SESSION_RAIL_DEFAULT_HEIGHT);
   assert.equal(SESSION_RAIL_DEFAULT_HEIGHT, SESSION_RAIL_MAX_HEIGHT);
   assert.equal(sessionRailHiddenFromStorage('1'), true);

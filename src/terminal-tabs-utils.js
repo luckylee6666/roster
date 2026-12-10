@@ -1,3 +1,16 @@
+export function visibleTerminalTabIds(tabs, activeId, availableWidth) {
+  const ranked = [...tabs].sort((a, b) =>
+    Number(b.id === activeId) - Number(a.id === activeId) || b.lastUsed - a.lastUsed);
+  const visible = new Set();
+  let remaining = availableWidth;
+  for (const tab of ranked) {
+    if (tab.width > remaining && (activeId !== tab.id || visible.size)) continue;
+    visible.add(tab.id);
+    remaining -= tab.width;
+  }
+  return visible;
+}
+
 export function terminalTabsOverflowState({ scrollLeft = 0, clientWidth = 0, scrollWidth = 0 } = {}) {
   const width = Math.max(0, Number(clientWidth) || 0);
   const total = Math.max(0, Number(scrollWidth) || 0);

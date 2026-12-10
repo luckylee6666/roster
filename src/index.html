@@ -29,6 +29,7 @@
     <link rel="stylesheet" href="vendor/xterm.css" />
     <link rel="stylesheet" href="vendor/highlight-atom-one-dark.css" />
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="terminal-switcher.css" />
   </head>
   <body>
     <section class="conversation-shell" id="conversation-surface" aria-label="对话工作台">
@@ -494,11 +495,24 @@
       <div class="terminal-resize" id="terminal-resize"></div>
       <div class="terminal-head">
         <div class="terminal-tabs" id="terminal-tabs"></div>
+        <div class="terminal-switcher-wrap" id="terminal-switcher-wrap" hidden>
+          <button id="terminal-switcher-btn" type="button" aria-label="全部终端" aria-haspopup="dialog" aria-controls="terminal-switcher-panel" aria-expanded="false">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7 9h2m2 0h6M7 14h2m2 0h6"/></svg>
+            <span class="switcher-label">全部终端</span><span class="switcher-count"></span>
+          </button>
+          <div id="terminal-switcher-panel" role="dialog" aria-label="全部终端" hidden>
+            <label class="switcher-search">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
+              <input id="terminal-switcher-input" type="text" placeholder="搜索项目或 CLI" aria-label="搜索项目或 CLI" autocomplete="off" spellcheck="false" />
+            </label>
+            <div id="terminal-switcher-list"></div>
+          </div>
+        </div>
         <div class="terminal-head-tools">
           <button class="term-tool-btn" id="terminal-new-btn" title="新建终端">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4.5v15m7.5-7.5h-15"/></svg>
           </button>
-          <button class="term-tool-btn" id="terminal-tree-btn" title="文件树">
+          <button class="term-tool-btn" id="terminal-tree-btn" type="button" title="展开文件与会话" aria-label="文件与会话" aria-expanded="false" aria-controls="terminal-tree">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5.25h7.5l1.5 2.25H21v11.25a.75.75 0 01-.75.75H3.75A.75.75 0 013 18.75z"/></svg>
           </button>
           <button class="term-tool-btn" id="terminal-bell-btn" title="会话提醒：AI 跑完/在等你时通知（点击开关）">
@@ -632,26 +646,14 @@
         <button class="orchestra-close" id="orchestra-close" type="button" title="结束这场协作" aria-label="结束这场协作">&times;</button>
       </div>
       <div class="terminal-main">
-        <aside class="terminal-tree" id="terminal-tree">
-          <div class="tree-head">
-            <span class="tree-root-name" id="tree-root-name" title="">文件树</span>
-            <button class="tree-head-btn" id="tree-refresh-btn" title="刷新">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12a8 8 0 0114-5.3L20 8m0 0V3m0 5h-5M20 12a8 8 0 01-14 5.3L4 16m0 0v5m0-5h5"/></svg>
-            </button>
-          </div>
-          <div class="tree-body" id="tree-body"></div>
-          <div class="session-rail-splitter" id="session-rail-splitter" role="separator" aria-orientation="horizontal" aria-label="调整会话列表高度"></div>
-          <section class="session-rail" id="session-rail" aria-label="项目会话">
-            <div class="session-rail-head">
-              <span class="session-rail-title">会话</span>
-              <button class="tree-head-btn" id="session-rail-toggle" type="button" title="收起会话" aria-expanded="true" aria-controls="session-rail-body">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-              </button>
-            </div>
-            <div class="session-rail-body" id="session-rail-body"></div>
-          </section>
-        </aside>
-        <div class="tree-splitter" id="tree-splitter"></div>
+        <nav class="term-project-nav" id="term-project-nav" aria-label="打开的终端" hidden>
+            <div class="term-project-nav-head"><strong>打开的终端</strong><span id="term-project-nav-count"></span></div>
+            <label class="term-project-search" hidden>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4.2"/><path d="m10 10 3.3 3.3"/></svg>
+              <input id="term-project-filter" class="term-project-filter" type="search" placeholder="筛选项目或 CLI" aria-label="筛选打开的终端" autocomplete="off" spellcheck="false" />
+            </label>
+            <div class="term-project-list" id="term-project-list"></div>
+        </nav>
         <div class="terminal-content">
           <div class="terminal-bodies" id="terminal-bodies" data-layout="single" data-arrangement="single">
             <div class="terminal-pane-splitter vertical" id="terminal-pane-splitter-vertical" aria-hidden="true"></div>
@@ -728,6 +730,29 @@
             </div>
           </div>
         </div>
+        <div class="tree-splitter" id="tree-splitter" hidden></div>
+        <aside class="terminal-tree hidden" id="terminal-tree" aria-label="文件与会话">
+          <div class="tree-head">
+            <span class="tree-root-name" id="tree-root-name" title="">文件树</span>
+            <button class="tree-head-btn" id="tree-refresh-btn" title="刷新">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12a8 8 0 0114-5.3L20 8m0 0V3m0 5h-5M20 12a8 8 0 01-14 5.3L4 16m0 0v5m0-5h5"/></svg>
+            </button>
+            <button class="tree-head-btn" id="tree-collapse-btn" type="button" aria-label="收起文件与会话" title="收起文件与会话">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 5v14m-7-10 3 3-3 3"/></svg>
+            </button>
+          </div>
+          <div class="tree-body" id="tree-body"></div>
+          <div class="session-rail-splitter" id="session-rail-splitter" role="separator" aria-orientation="horizontal" aria-label="调整会话列表高度"></div>
+          <section class="session-rail" id="session-rail" aria-label="项目会话">
+            <div class="session-rail-head">
+              <span class="session-rail-title">会话</span>
+              <button class="tree-head-btn" id="session-rail-toggle" type="button" title="收起会话" aria-expanded="true" aria-controls="session-rail-body">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+            </div>
+            <div class="session-rail-body" id="session-rail-body"></div>
+          </section>
+        </aside>
         <div class="companion-splitter" id="companion-splitter" role="separator"
              aria-label="调整右侧区域宽度" aria-orientation="vertical" tabindex="0"></div>
         <aside class="companion-panel" id="companion-panel" aria-label="右侧休闲区域">

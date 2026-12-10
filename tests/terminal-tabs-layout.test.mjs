@@ -5,10 +5,26 @@ import { readFileSync } from 'node:fs';
 import {
   scrollOffsetForActiveTab,
   terminalTabsOverflowState,
+  visibleTerminalTabIds,
 } from '../src/terminal-tabs-utils.js';
 
 const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+
+test('收起的仅是标签：优先当前和最近使用，窄窗也保留当前标签', () => {
+  const tabs = [
+    { id: 'a', width: 110, lastUsed: 4 },
+    { id: 'b', width: 130, lastUsed: 2 },
+    { id: 'c', width: 150, lastUsed: 3 },
+    { id: 'd', width: 180, lastUsed: 1 },
+  ];
+  const shown = width => tabs.filter(t => visibleTerminalTabIds(tabs, 'd', width).has(t.id)).map(t => t.id);
+  assert.deepEqual(shown(700), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(shown(440), ['a', 'c', 'd']);
+  assert.deepEqual(shown(290), ['a', 'd']);
+  assert.deepEqual(shown(120), ['d']);
+  assert.deepEqual(shown(700), ['a', 'b', 'c', 'd']);
+});
 
 test('终端标签溢出状态区分无溢出、单侧溢出与双侧溢出', () => {
   assert.equal(terminalTabsOverflowState({ scrollLeft: 0, clientWidth: 800, scrollWidth: 800 }), 'none');

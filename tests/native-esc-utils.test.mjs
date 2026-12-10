@@ -53,6 +53,7 @@ test('浮层选择器覆盖弹窗、片段菜单、工作区菜单、主题/分�
   assert.equal(isNativeEscOverlayOpen(fakeRoot()), false);
   assert.equal(isNativeEscOverlayOpen(fakeRoot(['#snippet-menu.active'])), true);
   assert.equal(isNativeEscOverlayOpen(fakeRoot(['#terminal-font-menu.active'])), true);
+  assert.equal(isNativeEscOverlayOpen(fakeRoot(['#terminal-switcher-panel:not([hidden])'])), true);
   assert.equal(isNativeEscOverlayOpen(fakeRoot(['#workspace-mode-menu.active'])), true);
   assert.equal(isNativeEscOverlayOpen(fakeRoot(['.group-rename-input'])), true);
   assert.equal(isNativeEscOverlayOpen(null), false);

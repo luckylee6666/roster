@@ -37,8 +37,8 @@ export function clampSessionRailHeight(height, treeHeight = 0) {
   const parsed = typeof height === 'number' ? height : parseInt(height, 10);
   const fallback = SESSION_RAIL_DEFAULT_HEIGHT;
   const value = Number.isFinite(parsed) ? parsed : fallback;
-  const treeCap = Number(treeHeight) >= SESSION_RAIL_MIN_TREE_BODY + SESSION_RAIL_MIN_HEIGHT
-    ? Number(treeHeight) - SESSION_RAIL_MIN_TREE_BODY
+  const treeCap = Number(treeHeight) > 0
+    ? Math.max(28, Number(treeHeight) - SESSION_RAIL_MIN_TREE_BODY)
     : SESSION_RAIL_MAX_HEIGHT;
   return Math.min(SESSION_RAIL_MAX_HEIGHT, treeCap, Math.max(SESSION_RAIL_MIN_HEIGHT, Math.round(value)));
 }

@@ -95,7 +95,9 @@ import {
 import { setFilePreviewLayerOpen } from './file-preview-layer.js';
 import { createProjectVideoPreview } from './video-preview.js';
 import { createTerminalInputBuffer } from './terminal-input-buffer.js';
-import { scrollOffsetForActiveTab, terminalTabsOverflowState } from './terminal-tabs-utils.js';
+import { scrollOffsetForActiveTab, terminalTabsOverflowState, visibleTerminalTabIds } from './terminal-tabs-utils.js';
+import { createTerminalSwitcher } from './terminal-switcher.js';
+import { createTerminalProjectNav } from './terminal-project-nav.js';
 import { nativeFileDropPoint } from './native-file-drop.js';
 import { installWorkspaceMode } from './workspace-mode.js';
 import { installAppShell } from './app-shell.js';
@@ -358,6 +360,7 @@ function installApplicationSurfaces() {
     },
     onViewChange: view => {
       if (view === 'conversation') {
+        terminalSwitcher.close();
         projectVideoPreview.pause();
         syncVisibleSessionWebgl();
         // 开发模式里的 CLI 可能刚把旧会话继续写成了最新会话。切回对话模式时
@@ -2454,6 +2457,7 @@ function bind() {
   setupWorkspaceMode();
   // 文件树 + 内容预览
   termEl.treeBtn.onclick = toggleTree;
+  $('tree-collapse-btn').onclick = () => { toggleTree(); termEl.treeBtn.focus(); };
   termEl.treeRefreshBtn.onclick = () => {
     const key = normalizeProjectMemoryCwd(treeRoot);
     if (key) invalidateProjectSessionHistory(key);
@@ -2516,9 +2520,7 @@ function bind() {
   document.addEventListener('scroll', closeTreeCtx, true);
   const savedTreeW = parseInt(localStorage.getItem('term-tree-width'), 10);
   if (savedTreeW >= 140 && savedTreeW <= 480) termEl.tree.style.width = savedTreeW + 'px';
-  const treeHidden = localStorage.getItem('term-tree-hidden') === '1';
-  termEl.tree.classList.toggle('hidden', treeHidden);
-  termEl.treeBtn.classList.toggle('active', !treeHidden);
+  setInspectorOpen(localStorage.getItem('term-inspector-open-v1') === '1');
   window.addEventListener('resize', () => {
     if (termEl.dock.classList.contains('maximized')) termEl.dock.style.height = window.innerHeight + 'px';
     closeTerminalLayoutMenu();
@@ -2928,6 +2930,9 @@ const termEl = {
   dock: $('terminal-dock'),
   backdrop: $('terminal-theme-backdrop'),
   tabs: $('terminal-tabs'),
+  switcherWrap: $('terminal-switcher-wrap'),
+  switcherBtn: $('terminal-switcher-btn'),
+  switcherCount: document.querySelector('#terminal-switcher-btn .switcher-count'),
   bodies: $('terminal-bodies'),
   characterStage: $('terminal-character-stage'),
   resize: $('terminal-resize'),
@@ -3028,9 +3033,50 @@ function syncTerminalTabsOverflow() {
   else termEl.tabs.dataset.overflow = state;
 }
 
-function ensureActiveTabVisible(sessionId = activeSession) {
-  if (!termEl.tabs) return;
-  const s = sessionId ? sessions.get(sessionId) : null;
+let tabLayoutFrame = 0;
+function ensureActiveTabVisible() {
+  if (tabLayoutFrame) return;
+  tabLayoutFrame = requestAnimationFrame(() => {
+    tabLayoutFrame = 0;
+    fitTerminalTabStrip();
+  });
+}
+
+function fitTerminalTabStrip() {
+  const total = sessions.size;
+  const narrowCompanion = termEl.dock.classList.contains('has-companion') && termEl.main.clientWidth <= 1100;
+  const sidebarVisible = total > 1 && termEl.main.clientWidth > 0 && !narrowCompanion;
+  terminalProjectNav.refresh(sidebarVisible);
+  if (!termEl.tabs.clientWidth) return;
+  // Measure intrinsic widths together so a hidden tab can return after a resize.
+  sessions.forEach(s => { s.tabEl.hidden = false; });
+  const tabs = Array.from(sessions, ([id, s]) => ({
+    id, width: s.tabEl.getBoundingClientRect().width, lastUsed: s.tabLastUsed || 0,
+  }));
+  const active = sessions.get(activeSession);
+  const candidates = sidebarVisible && active ? tabs.filter(({ id }) => {
+    const s = sessions.get(id);
+    return id === activeSession || s.tabPaneEl.textContent || (active.cwd && sameProjectCwd(s.cwd, active.cwd));
+  }) : tabs;
+  const switcherWidth = termEl.switcherWrap.hidden ? 0 : termEl.switcherWrap.getBoundingClientRect().width + 8;
+  const available = termEl.tabs.clientWidth + switcherWidth;
+  const overflow = tabs.reduce((sum, t) => sum + t.width, 0) > available;
+  termEl.switcherWrap.hidden = sidebarVisible || total < 2 || !overflow;
+  if (termEl.switcherWrap.hidden) terminalSwitcher.close();
+  const visible = visibleTerminalTabIds(candidates, activeSession, termEl.tabs.clientWidth);
+  let waiting = 0;
+  sessions.forEach((s, id) => {
+    s.tabEl.hidden = !visible.has(id);
+    if (s.tabEl.hidden && s.attention) waiting++;
+  });
+  const count = waiting ? `${waiting} 待处理` : String(total);
+  if (termEl.switcherCount.textContent !== count) termEl.switcherCount.textContent = count;
+  termEl.switcherBtn.dataset.attention = String(waiting > 0);
+  const description = `全部 ${total} 个终端${waiting ? `，${waiting} 个隐藏终端待处理` : ''}`;
+  termEl.switcherBtn.title = description;
+  termEl.switcherBtn.setAttribute('aria-label', description);
+  terminalSwitcher.refresh();
+  const s = sessions.get(activeSession);
   if (s?.tabEl) {
     const nextScroll = scrollOffsetForActiveTab({
       containerScrollLeft: termEl.tabs.scrollLeft,
@@ -3532,6 +3578,33 @@ let termSeq = 0;
 let termEventsBound = false;
 let terminalPaneLayout = 'single';
 let terminalPaneAssignments = [null];
+let tabUseSequence = 0;
+function terminalNavigationRows() {
+  return Array.from(sessions, ([id, s]) => ({
+    id, name: s.name, cwd: normalizeProjectMemoryCwd(s.cwd),
+    project: s.cwd ? findProjectByCwd(s.cwd)?.name || s.cwd.split(/[\\/]/).filter(Boolean).pop() || s.cwd : '',
+    tool: normalizeCliToolName(s.tool), fullAccess: s.fullAccess,
+    status: s.status, attention: s.attention, active: id === activeSession,
+    pane: s.tabPaneEl.textContent ? Number(s.tabPaneEl.textContent) : null,
+    lastUsed: s.tabLastUsed || 0,
+  }));
+}
+const terminalProjectNav = createTerminalProjectNav({
+  nav: $('term-project-nav'), list: $('term-project-list'), input: $('term-project-filter'),
+  count: $('term-project-nav-count'), getRows: terminalNavigationRows, activate: id => activateSession(id),
+});
+const terminalSwitcher = createTerminalSwitcher({
+  button: termEl.switcherBtn,
+  panel: $('terminal-switcher-panel'),
+  input: $('terminal-switcher-input'),
+  list: $('terminal-switcher-list'),
+  getRows: terminalNavigationRows,
+  activate: id => activateSession(id),
+  setFloating: open => workspaceController?.setFloatingUiOpen('terminal-switcher', open),
+});
+const terminalNavObserver = new ResizeObserver(ensureActiveTabVisible);
+terminalNavObserver.observe(termEl.tabs);
+terminalNavObserver.observe(termEl.main);
 let terminalFitFrame = 0;
 let terminalFitTimer = null;
 let terminalFitLastRunAt = 0;
@@ -4228,6 +4301,7 @@ async function bindTermEvents() {
       s.status = 'exited';
       const historyCwd = invalidateTerminalProjectSessionHistory(s);
       s.tabEl.classList.add('exited');
+      ensureActiveTabVisible();
       updateTerminalPaneStatus(s);
       s.term.write('\r\n\x1b[90m[会话已结束]\x1b[0m\r\n');
       if (activeSession === e.payload && currentAppView() === 'developer') characterTheme.handleTerminalEvent('exit');
@@ -5362,21 +5436,32 @@ function closePreview(force = false) {
   return true;
 }
 
+function setInspectorOpen(open) {
+  termEl.tree.classList.toggle('hidden', !open);
+  termEl.treeSplitter.hidden = !open;
+  termEl.treeBtn.classList.toggle('active', open);
+  termEl.treeBtn.setAttribute('aria-expanded', String(open));
+  termEl.treeBtn.title = open ? '收起文件与会话' : '展开文件与会话';
+}
+
 function toggleTree() {
   cleanupTreeDrag();
-  const hidden = termEl.tree.classList.toggle('hidden');
-  termEl.treeBtn.classList.toggle('active', !hidden);
-  localStorage.setItem('term-tree-hidden', hidden ? '1' : '0');
-  if (!hidden && treeRoot === null && activeSession) renderTree(sessions.get(activeSession).cwd);
-  else if (!hidden) void syncSessionRail(treeRoot);
-  if (!hidden) requestAnimationFrame(() => applySessionRailHeight());
+  const open = termEl.tree.classList.contains('hidden');
+  setInspectorOpen(open);
+  try { localStorage.setItem('term-inspector-open-v1', open ? '1' : '0'); } catch (_) {}
+  if (open) {
+    if (treeRoot === null && activeSession) renderTree(sessions.get(activeSession).cwd);
+    else void syncSessionRail(treeRoot);
+    requestAnimationFrame(() => applySessionRailHeight());
+  }
+  workspaceController?.scheduleBoundsSync();
   scheduleFitVisibleSessions();
 }
 
 function setupTreeSplitter() {
   let startX = 0, startW = 0;
   const onMove = (e) => {
-    const w = Math.min(Math.max(startW + (e.clientX - startX), 140), 480);
+    const w = Math.min(Math.max(startW + startX - e.clientX, 140), 480);
     termEl.tree.style.width = w + 'px';
     scheduleFitVisibleSessions();
   };
@@ -5523,16 +5608,20 @@ function applySessionRailCollapsed(hidden) {
 function applySessionRailHeight() {
   if (!termEl.tree || !termEl.sessionRail) return;
   const laidOut = termEl.dock.classList.contains('active') && !termEl.tree.classList.contains('hidden');
-  const treeHeight = laidOut ? termEl.tree.clientHeight : 0;
+  const treeHeight = laidOut ? sessionRailAvailableHeight() : 0;
   const height = clampSessionRailHeight(localStorage.getItem(SESSION_RAIL_HEIGHT_KEY), treeHeight);
   termEl.tree.style.setProperty('--session-rail-height', `${height}px`);
+}
+
+function sessionRailAvailableHeight() {
+  return termEl.tree.clientHeight - termEl.treeRootName.parentElement.offsetHeight - termEl.sessionRailSplitter.offsetHeight;
 }
 
 function setupSessionRailSplitter() {
   let startY = 0;
   let startH = 0;
   const onMove = (event) => {
-    const next = clampSessionRailHeight(startH - (event.clientY - startY), termEl.tree.clientHeight);
+    const next = clampSessionRailHeight(startH - (event.clientY - startY), sessionRailAvailableHeight());
     termEl.tree.style.setProperty('--session-rail-height', `${next}px`);
   };
   const onUp = () => {
@@ -5730,6 +5819,7 @@ function setupWorkspaceMode() {
     }),
     notify: msg,
     onModeChange: () => {
+      ensureActiveTabVisible();
       // Workspace mode controls layout; the selected terminal theme remains
       // active in the Coding area in normal, relax and entertainment modes.
       characterTheme.setDockOpen(termEl.dock.classList.contains('active'));
@@ -5749,6 +5839,7 @@ function openDock() {
 }
 
 function collapseDock() {
+  terminalSwitcher.close();
   projectVideoPreview.pause();
   cleanupTreeDrag();
   // Native companion WebViews are hidden while a header dropdown is open.
@@ -5804,6 +5895,7 @@ function updateFabBadge() {
   let att = 0;
   sessions.forEach(s => { if (s.attention) att++; });
   termEl.fab.classList.toggle('attention', att > 0);
+  ensureActiveTabVisible();
 }
 
 // 终端标签上下文用量：claude 会话读自己项目的 transcript 估算当前上下文占比
@@ -6043,17 +6135,15 @@ function activateSession(id, force = false, onActivated = null) {
   }, id);
   terminalPaneAssignments = selected.assignments;
   activeSession = selected.activeSessionId;
+  s.tabLastUsed = ++tabUseSequence;
   closePreview(true);
   if (rootChanged) renderTree(s.cwd);
   else refreshSessionRailView();
   renderTerminalPaneLayout();
   syncSessionHandoffButton();
-  // 标签栏可横向滚动：激活的标签可能在可视区外，带呼吸边距滚进来并更新溢出遮罩
-  ensureActiveTabVisible(id);
   requestAnimationFrame(() => {
-    ensureActiveTabVisible(id);
     fitSession(id);
-    s.term.focus();
+    if (id === activeSession && $('terminal-switcher-panel').hidden) s.term.focus();
   });
   clearAttention(id);
   characterTheme.setState(s.status === 'exited' ? 'rest' : 'idle');
@@ -6289,7 +6379,7 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
   });
   const session = {
     term, fit, tabEl, bodyEl, webgl: null, webglReattachTimer: null, contextLosses: 0, name: label, status: 'running', cwd, tool: autoCmd,
-    inputBuffer, lastInputAccepted: false,
+    inputBuffer, lastInputAccepted: false, fullAccess,
     paneHeadEl,
     paneIndexEl: paneHeadEl.querySelector('.term-pane-index'),
     paneStatusEl: paneHeadEl.querySelector('.term-pane-status'),
@@ -6361,6 +6451,7 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
     void invoke('terminal_close', { id }).catch(() => {});
     if (sessions.get(id) !== session) return id; // user already closed/disposed it
     tabEl.classList.add('failed');
+    ensureActiveTabVisible();
     updateTerminalPaneStatus(session);
     characterTheme.handleTerminalEvent('failure');
     persistSessionLayout();
