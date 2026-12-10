@@ -10,7 +10,7 @@
 
 <p align="center">A desktop command center for multiple AI CLIs, built with Tauri v2.</p>
 
-Latest release: **v1.10.0** — adds in-chat Git diff line review notes, mid-run follow-up queueing, inline collapsible turn steps, and one-click Chat ↔ Terminal continuity; slims down Developer mode by removing usage quota and legacy entries; fixes terminal text selection under mouse reporting and tab-bar squishing/clipping. See the [changelog](CHANGELOG.md) for details.
+**v1.10.1** groups open terminals by project in the left sidebar, moves files and sessions into a collapsible right sidebar, and fixes missing characters when switching between terminals. See the [changelog](CHANGELOG.md).
 
 ## Features
 

@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. 本项目的更新记录如下。
 
+## v1.10.1
+
+### English
+
+- Switch between open terminals from the Developer sidebar. Click a project to return to its last-used terminal, or select a specific CLI. A dot marks terminals waiting for attention. When tabs overflow in a narrow companion layout, use the searchable terminal list.
+- Open the file tree and project sessions together on the right using the folder button. The sidebar starts collapsed and remembers its width and open state.
+- Fix missing characters when several terminals are open by limiting WebGL rendering to visible panes.
+
+### 中文
+
+- 开发模式左栏按项目列出打开的终端。点项目名回到最近使用的终端，点 CLI 切到具体会话，待处理终端用圆点提示。伴生模式窄窗口放不下标签时，可搜索全部终端。
+- 文件树与项目会话移至右栏，默认收起。点文件夹按钮展开，支持拖宽并记住开合状态。
+- 修复打开多个终端后切换标签时出现的缺字，仅对可见窗格启用 WebGL 渲染。
+
 ## v1.10.0
 
 ### English
