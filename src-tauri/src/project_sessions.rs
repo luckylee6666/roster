@@ -457,7 +457,39 @@ fn file_bytes(path: &Path) -> u64 {
     path.metadata().map(|meta| meta.len()).unwrap_or(0)
 }
 
-/// 一家 SQLite 会话库的单会话体积。`part.data` 存消息体，用
+fn sqlite_has_table(connection: &rusqlite::Connection, table: &str) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1
+             )",
+            rusqlite::params![table],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|exists| exists != 0)
+        .unwrap_or(false)
+}
+
+fn sqlite_table_has_column(connection: &rusqlite::Connection, table: &str, column: &str) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2
+             )",
+            rusqlite::params![table, column],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|exists| exists != 0)
+        .unwrap_or(false)
+}
+
+fn sqlite_uses_v2_schema(connection: &rusqlite::Connection) -> bool {
+    sqlite_has_table(connection, "session_v2")
+        && sqlite_has_table(connection, "session_message")
+        && sqlite_has_table(connection, "session_part")
+}
+
+/// 一家 SQLite 会话库的单会话体积。v1 的 `part.data` 存消息体，用
 /// `LENGTH(CAST(data AS BLOB))` 取 UTF-8 字节数（`LENGTH(text)` 数的是字符，中文会少算）。
 /// 查询失败（旧 schema、库损坏）就保持"体积未知"，绝不猜。
 fn sqlite_sizes_into(
@@ -496,6 +528,84 @@ fn sqlite_sizes_into(
     for session in sessions.iter_mut() {
         if let Some(bytes) = sizes.get(&session.id) {
             session.budget = SessionBudget::for_bytes(provider_id, *bytes);
+        }
+    }
+}
+
+/// OpenCode v2 会话体积：累加原生 `session_part.data`、用户消息 `session_message.data`
+/// 以及从 v1 迁移过来的 `assistant` `$.content` 数组；不计 `assistant` 上的 git `snapshot`
+/// 文件列表等非对话元数据，避免少量轮次的正常会话被误判超窗拦截。
+fn sqlite_v2_sizes_into(
+    connection: &rusqlite::Connection,
+    provider_id: &str,
+    sessions: &mut [ProjectHistorySession],
+) {
+    if sessions.is_empty() {
+        return;
+    }
+    let has_messages = sqlite_has_table(connection, "session_message");
+    let has_parts = sqlite_has_table(connection, "session_part");
+    if !has_messages && !has_parts {
+        return;
+    }
+    let placeholders = std::iter::repeat_n("?", sessions.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let ids = sessions
+        .iter()
+        .map(|session| session.id.clone())
+        .collect::<Vec<_>>();
+    let mut totals = std::collections::HashMap::<String, u64>::new();
+
+    if has_parts {
+        let sql = format!(
+            "SELECT session_id, COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0)
+             FROM session_part
+             WHERE session_id IN ({placeholders})
+             GROUP BY session_id"
+        );
+        if let Ok(mut statement) = connection.prepare(&sql) {
+            if let Ok(rows) = statement.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }) {
+                for (id, bytes) in rows.flatten() {
+                    *totals.entry(id).or_default() += bytes.max(0) as u64;
+                }
+            }
+        }
+    }
+
+    if has_messages {
+        let sql = format!(
+            "SELECT session_id, COALESCE(SUM(
+                 CASE
+                     WHEN type = 'user' THEN LENGTH(CAST(data AS BLOB))
+                     WHEN type = 'assistant'
+                          AND json_valid(data)
+                          AND json_type(data, '$.content') = 'array'
+                          AND json_array_length(data, '$.content') > 0
+                         THEN LENGTH(CAST(json_extract(data, '$.content') AS BLOB))
+                     ELSE 0
+                 END
+             ), 0)
+             FROM session_message
+             WHERE session_id IN ({placeholders})
+             GROUP BY session_id"
+        );
+        if let Ok(mut statement) = connection.prepare(&sql) {
+            if let Ok(rows) = statement.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }) {
+                for (id, bytes) in rows.flatten() {
+                    *totals.entry(id).or_default() += bytes.max(0) as u64;
+                }
+            }
+        }
+    }
+
+    for session in sessions.iter_mut() {
+        if let Some(bytes) = totals.get(&session.id).copied().filter(|&b| b > 0) {
+            session.budget = SessionBudget::for_bytes(provider_id, bytes);
         }
     }
 }
@@ -1422,14 +1532,33 @@ fn list_sqlite_sessions_from_db(
     }
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
-    let Ok(mut statement) = connection.prepare(
-        "SELECT id, title, time_updated, directory
+    let is_v2 = sqlite_has_table(&connection, "session_v2");
+    let query = if is_v2 {
+        if sqlite_table_has_column(&connection, "session_v2", "time_archived") {
+            "SELECT id, COALESCE(title, ''), time_updated, directory
+             FROM session_v2
+             WHERE (parent_id IS NULL OR parent_id = '')
+               AND time_archived IS NULL
+               AND directory IN (?1, ?2, ?3)
+             ORDER BY time_updated DESC
+             LIMIT ?4"
+        } else {
+            "SELECT id, COALESCE(title, ''), time_updated, directory
+             FROM session_v2
+             WHERE (parent_id IS NULL OR parent_id = '')
+               AND directory IN (?1, ?2, ?3)
+             ORDER BY time_updated DESC
+             LIMIT ?4"
+        }
+    } else {
+        "SELECT id, COALESCE(title, ''), time_updated, directory
          FROM session
          WHERE (parent_id IS NULL OR parent_id = '')
            AND directory IN (?1, ?2, ?3)
          ORDER BY time_updated DESC
-         LIMIT ?4",
-    ) else {
+         LIMIT ?4"
+    };
+    let Ok(mut statement) = connection.prepare(query) else {
         return Vec::new();
     };
     let rows = statement.query_map(
@@ -1462,7 +1591,11 @@ fn list_sqlite_sessions_from_db(
             break;
         }
     }
-    sqlite_sizes_into(&connection, tool, &mut sessions);
+    if is_v2 {
+        sqlite_v2_sizes_into(&connection, tool, &mut sessions);
+    } else {
+        sqlite_sizes_into(&connection, tool, &mut sessions);
+    }
     sessions
 }
 
@@ -2742,6 +2875,7 @@ fn inline_data_url_from_item(item: &serde_json::Value) -> Option<String> {
             .get("media_type")
             .or_else(|| source.get("mime_type"))
             .or_else(|| source.get("mimeType"))
+            .or_else(|| source.get("mime"))
             .and_then(|value| value.as_str());
         let data = source.get("data").and_then(|value| value.as_str());
         if let (Some(mime), Some(data)) = (mime, data) {
@@ -2754,6 +2888,7 @@ fn inline_data_url_from_item(item: &serde_json::Value) -> Option<String> {
         .get("media_type")
         .or_else(|| item.get("mime_type"))
         .or_else(|| item.get("mimeType"))
+        .or_else(|| item.get("mime"))
         .and_then(|value| value.as_str());
     let data = item.get("data").and_then(|value| value.as_str());
     match (mime, data) {
@@ -3270,15 +3405,21 @@ fn preview_sqlite_session(
     let normalized = crate::project_memory::normalize_project_cwd(cwd);
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
+    let table = if sqlite_has_table(&connection, "session_v2") {
+        "session_v2"
+    } else {
+        "session"
+    };
+    let query = format!(
+        "SELECT COALESCE(title, ''), time_updated, directory
+         FROM {table}
+         WHERE id = ?1
+           AND (parent_id IS NULL OR parent_id = '')
+           AND directory IN (?2, ?3, ?4)
+         LIMIT 1"
+    );
     let mut statement = connection
-        .prepare(
-            "SELECT title, time_updated, directory
-             FROM session
-             WHERE id = ?1
-               AND (parent_id IS NULL OR parent_id = '')
-               AND directory IN (?2, ?3, ?4)
-             LIMIT 1",
-        )
+        .prepare(&query)
         .map_err(|error| error.to_string())?;
     let row = statement
         .query_row(rusqlite::params![id, normalized, slash, backslash], |row| {
@@ -3309,20 +3450,52 @@ fn delete_sqlite_session(
     session_id: &str,
 ) -> Result<(), String> {
     let id = require_component_id(session_id)?;
-    let connection =
+    let mut connection =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|error| error.to_string())?;
     connection
         .busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|error| error.to_string())?;
-    // OpenCode 的 message/part 表带 ON DELETE CASCADE；不开启外键约束时这里
-    // 只删 session 行，消息与部件会变成永久孤儿（磁盘只涨不缩）。
+    // OpenCode v1 的 message/part 与 v2 的 session_message/session_part 等子表均带
+    // ON DELETE CASCADE；不开启外键约束时只删主表行，消息与部件会变成永久孤儿。
     connection
         .execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|error| error.to_string())?;
     let normalized = crate::project_memory::normalize_project_cwd(cwd);
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
+    if sqlite_has_table(&connection, "session_v2") {
+        let has_legacy_session = sqlite_has_table(&connection, "session");
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let deleted = transaction
+            .execute(
+                "DELETE FROM session_v2
+                 WHERE id = ?1
+                   AND (parent_id IS NULL OR parent_id = '')
+                   AND directory IN (?2, ?3, ?4)",
+                rusqlite::params![id, normalized, slash, backslash],
+            )
+            .map_err(|error| error.to_string())?;
+        if deleted == 0 {
+            return Err(format!("找不到这个 {} 会话", handoff_tool_label(tool)));
+        }
+        // 从 v1 升级上来的库里旧 session 表可能还保留着迁移前副本，顺手清掉。
+        if has_legacy_session {
+            transaction
+                .execute(
+                    "DELETE FROM session
+                     WHERE id = ?1
+                       AND (parent_id IS NULL OR parent_id = '')
+                       AND directory IN (?2, ?3, ?4)",
+                    rusqlite::params![id, normalized, slash, backslash],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())?;
+        return Ok(());
+    }
     let deleted = connection
         .execute(
             "DELETE FROM session
@@ -3687,6 +3860,119 @@ struct SqlitePartGroup {
     parts: Vec<serde_json::Value>,
 }
 
+fn sqlite_v2_inline_parts(role: &str, message_data: &str) -> Vec<serde_json::Value> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(message_data) else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    if role == "user" {
+        if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
+            if !text.is_empty() {
+                parts.push(serde_json::json!({ "type": "text", "text": text }));
+            }
+        }
+        if let Some(files) = value.get("files").and_then(serde_json::Value::as_array) {
+            for file in files {
+                if let Some(mut object) = file.as_object().cloned() {
+                    object.insert("type".into(), serde_json::Value::String("file".into()));
+                    parts.push(serde_json::Value::Object(object));
+                }
+            }
+        }
+    } else if role == "assistant" {
+        if let Some(content) = value.get("content").and_then(serde_json::Value::as_array) {
+            parts.extend(content.iter().cloned());
+        }
+    }
+    parts
+}
+
+fn sqlite_v2_session_part_groups(
+    connection: &rusqlite::Connection,
+    cwd: &str,
+    session_id: &str,
+    part_limit: i64,
+) -> Result<(Vec<SqlitePartGroup>, bool), String> {
+    let normalized = crate::project_memory::normalize_project_cwd(cwd);
+    let slash = format!("{normalized}/");
+    let backslash = format!("{normalized}\\");
+    let mut statement = connection
+        .prepare(
+            "SELECT message_id, message_type, message_data, part_data
+             FROM (
+                 SELECT m.id AS message_id,
+                        m.type AS message_type,
+                        m.data AS message_data,
+                        p.data AS part_data,
+                        m.seq AS message_seq,
+                        COALESCE(p.ordinal, -1) AS part_ordinal
+                 FROM session_message AS m
+                 JOIN session_v2 AS s ON s.id = m.session_id
+                 LEFT JOIN session_part AS p
+                   ON p.message_id = m.id AND p.session_id = m.session_id
+                 WHERE m.session_id = ?1
+                   AND m.type IN ('user', 'assistant')
+                   AND (s.parent_id IS NULL OR s.parent_id = '')
+                   AND s.directory IN (?2, ?3, ?4)
+                 ORDER BY m.seq DESC, part_ordinal DESC
+                 LIMIT ?5
+             )
+             ORDER BY message_seq, part_ordinal",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = statement
+        .query_map(
+            rusqlite::params![
+                session_id,
+                normalized,
+                slash,
+                backslash,
+                part_limit.saturating_add(1)
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = rows
+        .by_ref()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let truncated = rows.len() > part_limit as usize;
+    if truncated {
+        rows.remove(0);
+    }
+    let mut groups: Vec<SqlitePartGroup> = Vec::new();
+    for (message_id, role, message_data, part_data) in rows {
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let extracted = match part_data {
+            Some(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            None => sqlite_v2_inline_parts(&role, &message_data),
+        };
+        if extracted.is_empty() {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(group) if group.message_id == message_id => group.parts.extend(extracted),
+            _ => groups.push(SqlitePartGroup {
+                message_id,
+                role,
+                parts: extracted,
+            }),
+        }
+    }
+    Ok((groups, truncated))
+}
+
 fn sqlite_session_part_groups(
     db_path: &Path,
     cwd: &str,
@@ -3699,6 +3985,9 @@ fn sqlite_session_part_groups(
     let connection =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| error.to_string())?;
+    if sqlite_uses_v2_schema(&connection) {
+        return sqlite_v2_session_part_groups(&connection, cwd, session_id, part_limit);
+    }
     let normalized = crate::project_memory::normalize_project_cwd(cwd);
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
@@ -6549,5 +6838,285 @@ mod tests {
             .unwrap();
         assert_eq!(messages, 0, "开启外键约束后消息要跟着会话级联删除");
         assert_eq!(parts, 0, "部件也要跟着级联删除，不能留孤儿");
+    }
+
+    fn create_opencode_v2_db(db: &Path) -> rusqlite::Connection {
+        let connection = rusqlite::Connection::open(db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE session (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    slug TEXT NOT NULL,
+                    directory TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL
+                );
+                CREATE TABLE session_v2 (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    slug TEXT NOT NULL,
+                    directory TEXT NOT NULL,
+                    title TEXT,
+                    version TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL,
+                    time_archived INTEGER
+                );
+                CREATE TABLE session_message (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE,
+                    type TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL
+                );
+                CREATE TABLE session_part (
+                    message_id TEXT NOT NULL REFERENCES session_message(id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL,
+                    type TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL,
+                    PRIMARY KEY (message_id, ordinal)
+                );",
+            )
+            .unwrap();
+        connection
+    }
+
+    #[test]
+    fn lists_opencode_v2_sessions_and_computes_budget_without_snapshot_bloat() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/live-screen";
+        let db_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("opencode.db");
+        let connection = create_opencode_v2_db(&db);
+
+        // 旧表 session 里没有新会话，验证必须读 session_v2 而不是停在旧表。
+        connection
+            .execute(
+                "INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+                 VALUES ('ses_legacy_only', 'p1', NULL, 's', '/tmp/other', '旧表记录', '1', 1, 100)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_archived)
+                 VALUES ('ses_v2_new', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '项目目录迁移源头辨认', '2', 10, 500, NULL),
+                        ('ses_v2_untitled', 'p1', NULL, 's2', '/Users/lucky/git/live-screen', NULL, '2', 10, 400, NULL),
+                        ('ses_v2_migrated', 'p1', NULL, 's3', '/Users/lucky/git/live-screen', '旧会话迁移', '2', 10, 300, NULL),
+                        ('ses_v2_child', 'p1', 'ses_v2_new', 's4', '/Users/lucky/git/live-screen', '子代理', '2', 10, 600, NULL),
+                        ('ses_v2_archived', 'p1', NULL, 's5', '/Users/lucky/git/live-screen', '已归档', '2', 10, 700, 701),
+                        ('ses_v2_other', 'p2', NULL, 's6', '/tmp/other', '其他项目', '2', 10, 800, NULL)",
+                [],
+            )
+            .unwrap();
+
+        // 模拟真实 v2 assistant 行携带超大 git snapshot.files 元数据（约 1.5MB），不应把正常会话误判成超窗。
+        let huge_snapshot = serde_json::json!({
+            "agent": "build",
+            "content": [],
+            "snapshot": {
+                "start": "abc",
+                "end": "def",
+                "files": vec!["apps/web/.pnpm-store/v10/files/00/abcdef0123456789abcdef0123456789"; 24_000]
+            }
+        })
+        .to_string();
+        connection
+            .execute(
+                "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                 VALUES ('m_user', 'ses_v2_new', 'user', 1, 10, 10, ?1),
+                        ('m_asst', 'ses_v2_new', 'assistant', 2, 11, 11, ?2),
+                        ('m_mig', 'ses_v2_migrated', 'assistant', 1, 10, 10, ?3)",
+                rusqlite::params![
+                    serde_json::json!({"text": "你看下目录", "files": []}).to_string(),
+                    huge_snapshot,
+                    serde_json::json!({"content": [{"type": "text", "text": "旧版迁移内容"}]}).to_string(),
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+                 VALUES ('m_asst', 'ses_v2_new', 0, 'text', 12, 12, ?1)",
+                rusqlite::params![
+                    serde_json::json!({"type": "text", "text": "已核对目录结构"}).to_string(),
+                ],
+            )
+            .unwrap();
+        drop(connection);
+
+        let history = list_project_history_with_home(cwd, &home);
+        let opencode = history
+            .groups
+            .iter()
+            .find(|group| group.tool == "opencode")
+            .expect("应当列出 OpenCode v2 会话");
+        let ids: Vec<_> = opencode.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["ses_v2_new", "ses_v2_untitled", "ses_v2_migrated"]);
+        assert_eq!(opencode.sessions[0].title, "项目目录迁移源头辨认");
+        assert_eq!(opencode.sessions[0].budget.band, crate::session_budget::BAND_OK);
+        assert!(
+            !opencode.sessions[0].budget.blocks,
+            "git snapshot 元数据不能把正常 v2 会话误判为超窗拦截"
+        );
+        assert!(opencode.sessions[0].budget.size_bytes > 0);
+        assert!(opencode.sessions[0].budget.size_bytes < 10_000);
+        assert_eq!(opencode.sessions[1].title, "未命名会话");
+        assert!(
+            opencode.sessions[2].budget.size_bytes > 0,
+            "从 v1 迁移过来的 assistant content 数组应当计入体积"
+        );
+    }
+
+    #[test]
+    fn opencode_v2_preview_transcript_handoff_and_inline_image() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/live-screen";
+        let db_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("opencode.db");
+        let connection = create_opencode_v2_db(&db);
+        // 最小合法 1x1 PNG 的纯 base64（OpenCode v2 user files[].data 格式）
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+        connection
+            .execute(
+                "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_archived)
+                 VALUES ('ses_v2_chat', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '排查迁移问题', '2', 10, 500, NULL)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                 VALUES ('m1', 'ses_v2_chat', 'user', 1, 10, 10, ?1),
+                        ('m2', 'ses_v2_chat', 'synthetic', 2, 11, 11, ?2),
+                        ('m3', 'ses_v2_chat', 'assistant', 3, 12, 12, ?3),
+                        ('m4', 'ses_v2_chat', 'idle', 4, 13, 13, ?4),
+                        ('m5', 'ses_v2_chat', 'assistant', 5, 14, 14, ?5)",
+                rusqlite::params![
+                    serde_json::json!({
+                        "text": "[Image 1] 帮我看下这张截图",
+                        "files": [{
+                            "mime": "image/png",
+                            "data": png_b64,
+                            "name": "clipboard",
+                            "source": {"type": "inline"}
+                        }]
+                    })
+                    .to_string(),
+                    serde_json::json!({"text": "Instructions from CLAUDE.md"}).to_string(),
+                    serde_json::json!({"agent": "build", "content": []}).to_string(),
+                    serde_json::json!({"outcome": "succeeded"}).to_string(),
+                    serde_json::json!({
+                        "agent": "build",
+                        "content": [
+                            {"type": "reasoning", "text": "内部思考"},
+                            {"type": "text", "text": "旧版迁移回复"}
+                        ]
+                    })
+                    .to_string(),
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+                 VALUES ('m3', 'ses_v2_chat', 0, 'reasoning', 12, 12, ?1),
+                        ('m3', 'ses_v2_chat', 1, 'tool', 12, 12, ?2),
+                        ('m3', 'ses_v2_chat', 2, 'text', 12, 12, ?3)",
+                rusqlite::params![
+                    serde_json::json!({"type": "reasoning", "text": "思考过程"}).to_string(),
+                    serde_json::json!({"type": "tool", "name": "read"}).to_string(),
+                    serde_json::json!({"type": "text", "text": "原生 v2 回复"}).to_string(),
+                ],
+            )
+            .unwrap();
+        drop(connection);
+
+        let preview =
+            preview_project_session_with_home(cwd, "opencode", "ses_v2_chat", &home).unwrap();
+        assert_eq!(preview.title, "排查迁移问题");
+
+        let transcript =
+            preview_conversation_transcript_with_home(cwd, "opencode", "ses_v2_chat", &home)
+                .unwrap();
+        assert_eq!(transcript.messages.len(), 3);
+        assert_eq!(transcript.messages[0].role, "user");
+        assert_eq!(transcript.messages[0].text, "帮我看下这张截图");
+        assert_eq!(transcript.messages[0].attachments.len(), 1);
+        assert_eq!(transcript.messages[0].attachments[0].mime_type, "image/png");
+        assert_eq!(transcript.messages[1].role, "assistant");
+        assert_eq!(transcript.messages[1].text, "原生 v2 回复");
+        assert_eq!(transcript.messages[2].role, "assistant");
+        assert_eq!(transcript.messages[2].text, "旧版迁移回复");
+
+        let handoff =
+            preview_session_handoff_with_home(cwd, "opencode", "ses_v2_chat", &home).unwrap();
+        assert_eq!(handoff.messages.len(), 3);
+        assert_eq!(handoff.messages[0].text, "[Image 1] 帮我看下这张截图");
+        assert_eq!(handoff.messages[1].text, "原生 v2 回复");
+        assert_eq!(handoff.messages[2].text, "旧版迁移回复");
+    }
+
+    #[test]
+    fn delete_opencode_v2_session_cascades_and_cleans_legacy_copy() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/live-screen";
+        let db_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("opencode.db");
+        let connection = create_opencode_v2_db(&db);
+        connection
+            .execute_batch(
+                "INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+                 VALUES ('ses_v2_del', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '迁移会话', '1', 1, 200),
+                        ('ses_v2_other', 'p2', NULL, 's2', '/tmp/other', '其他项目', '1', 1, 200);
+                 INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_archived)
+                 VALUES ('ses_v2_del', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '迁移会话', '2', 1, 300, NULL),
+                        ('ses_v2_other', 'p2', NULL, 's2', '/tmp/other', '其他项目', '2', 1, 300, NULL);
+                 INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                 VALUES ('m1', 'ses_v2_del', 'user', 1, 1, 1, '{\"text\":\"hi\"}');
+                 INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+                 VALUES ('m1', 'ses_v2_del', 0, 'text', 1, 1, '{\"type\":\"text\",\"text\":\"hi\"}');",
+            )
+            .unwrap();
+        drop(connection);
+
+        assert!(delete_project_session_with_home(cwd, "opencode", "ses_v2_other", &home).is_err());
+        delete_project_session_with_home(cwd, "opencode", "ses_v2_del", &home).unwrap();
+
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        let v2_left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_del'", [], |row| row.get(0))
+            .unwrap();
+        let legacy_left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM session WHERE id = 'ses_v2_del'", [], |row| row.get(0))
+            .unwrap();
+        let msgs_left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM session_message", [], |row| row.get(0))
+            .unwrap();
+        let parts_left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM session_part", [], |row| row.get(0))
+            .unwrap();
+        let other_left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_other'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(v2_left, 0);
+        assert_eq!(legacy_left, 0, "迁移前留在旧 session 表的同 ID 副本也应一并清理");
+        assert_eq!(msgs_left, 0, "v2 消息表应级联删除");
+        assert_eq!(parts_left, 0, "v2 部件表应级联删除");
+        assert_eq!(other_left, 1, "其他项目会话不得被删");
     }
 }
