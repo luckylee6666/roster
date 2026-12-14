@@ -41,12 +41,11 @@ test('三种工作区模式完整接入终端布局与主流程', async () => {
   assert.match(html, /id="companion-add-site"[^>]+aria-label="添加网页"/);
   assert.match(main, /installWorkspaceMode/);
   assert.match(main, /workspaceController\?\.setDockOpen\(true\)/);
-  assert.match(main, /workspaceController\?\.setDockOpen\(false\)/);
   assert.match(main, /setFloatingUiOpen\('terminal-theme-menu', true\)/);
   assert.match(main, /setFloatingUiOpen\('snippet-menu', true\)/);
   assert.match(main, /openSnippetMenu\(anchorEl\)[\s\S]*?const webviewHidden = await workspaceController\?\.setFloatingUiOpen\('snippet-menu', true\);[\s\S]*?if \(webviewHidden === false\) \{\s*snippetMenuOpening = false;\s*return;\s*\}/);
   assert.match(main, /openThemeMenu\(\)[\s\S]*?const webviewHidden = await workspaceController\?\.setFloatingUiOpen\('terminal-theme-menu', true\);[\s\S]*?if \(webviewHidden === false\) \{\s*themeMenuOpening = false;\s*return;\s*\}/);
-  assert.match(main, /function collapseDock\(\)\s*\{[\s\S]*?closeThemeMenu\(\);[\s\S]*?closeSnippetMenu\(\);[\s\S]*?setDockOpen\(false\)/);
+  assert.match(main, /function collapseDock\(\)\s*\{[\s\S]*?closeThemeMenu\(\);[\s\S]*?closeSnippetMenu\(\);[\s\S]*?setCenterView\('projects'\)/);
   assert.match(main, /onModeChange:\s*\(\)\s*=>\s*\{[\s\S]*?characterTheme\.setDockOpen\(termEl\.dock\.classList\.contains\('active'\)\)/);
   assert.doesNotMatch(main, /mode === 'normal'\s*&&\s*termEl\.dock\.classList\.contains\('active'\)/);
   assert.match(controller, /onLayoutChange\(\)/);

@@ -8,8 +8,7 @@ const fixture = readFileSync(new URL('./modal-layout-fixture.html', import.meta.
 const ids = [
   'modal-overlay', 'proxy-overlay', 'orchestra-overlay', 'session-handoff-overlay',
   'session-preview-overlay', 'scan-modal-overlay', 'companion-site-modal', 'snippet-modal-overlay',
-  'shared-memory-overlay', 'confirm-overlay', 'remote-overlay', 'conversation-file-preview',
-  'conversation-assistant-overlay', 'conversation-create-overlay'
+  'shared-memory-overlay', 'confirm-overlay', 'remote-overlay'
 ];
 
 function overlayMarkup(id) {
@@ -28,26 +27,14 @@ function overlayMarkup(id) {
   assert.fail(`unclosed overlay #${id}`);
 }
 
-test('common modal layout covers the application dialogs while preserving the file preview grid', () => {
-  assert.ok(ids.length >= 14);
+test('common modal layout covers the application dialogs', () => {
+  assert.ok(ids.length >= 11);
   for (const id of ids) {
     const markup = overlayMarkup(id);
-    const preview = id === 'conversation-file-preview';
     const dialog = [...markup.matchAll(/class="([^"]+)"/g)].find(([, classList]) => classList.split(/\s+/).includes('modal'));
     assert.ok(dialog, `#${id} has a modal panel`);
     assert.match(markup, /class="modal-header"/);
-    assert.match(markup, /class="modal-body"|class="conversation-file-preview-body"/);
-    if (preview) {
-      assert.ok(dialog[1].split(/\s+/).includes('conversation-file-preview-modal'));
-      const previewRule = styles.match(/\.conversation-file-preview-modal\s*\{([^}]*)\}/)?.[1] ?? '';
-      assert.match(previewRule, /display\s*:\s*grid/);
-      assert.match(previewRule, /grid-template-rows\s*:\s*auto\s+auto\s+minmax\(0,\s*1fr\)\s+auto/);
-      const previewSelectorIndex = styles.indexOf('.conversation-file-preview-modal');
-      const modalRuleIndex = styles.indexOf('.modal {');
-      assert.ok(previewSelectorIndex >= 0 && modalRuleIndex > previewSelectorIndex, 'specific preview rule follows the generic modal rule');
-      assert.match(styles.slice(previewSelectorIndex, previewSelectorIndex + 400), /\.conversation-file-preview-modal\s*\{[^}]*display\s*:\s*grid/);
-      continue;
-    }
+    assert.match(markup, /class="modal-body"/);
     const rule = styles.match(/\.modal\s*\{([^}]*)\}/)?.[1] ?? '';
     assert.match(rule, /display\s*:\s*flex/);
     assert.match(rule, /flex-direction\s*:\s*column/);

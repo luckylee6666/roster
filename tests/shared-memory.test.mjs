@@ -35,14 +35,12 @@ test('旧开关迁移保留空列表/损坏配置的关闭语义，不猜测用�
   assert.deepEqual(sharedMemoryMigration(projects,null),{legacyPresent:false,enabledProjectIds:[]});
 });
 
-test('普通会话只显示自动状态，文件管理留在开发模式',()=>{
+test('共享记忆面板提供专题概览与手动文件管理',()=>{
   const html=readFileSync(new URL('../src/index.html',import.meta.url),'utf8');
   const script=readFileSync(new URL('../src/shared-memory.js',import.meta.url),'utf8');
   assert.doesNotMatch(html,/id="conversation-memory-open"/);
-  assert.match(html,/conversation-memory-indicator/);
   assert.match(html,/id="shared-memory-advanced"[^>]*>[\s\S]*?<summary>查看或编辑记忆文件<\/summary>/);
   assert.doesNotMatch(script,/请打开面板/);
-  assert.match(script,/ui\.status\.textContent='读取失败'/);
   const view=sharedMemoryOverview('- [[wow3d]] 莫高雷项目进度',[{name:'MEMORY.md'},{name:'wow3d.md'},{name:'inbox/draft.md'}]);
   assert.deepEqual(view,{count:1,inbox:1,items:[{name:'wow3d.md',text:'莫高雷项目进度'}]});
 });
@@ -63,14 +61,6 @@ test('概览里的专题点一条就能编辑，并显示上次带入回执',asy
   assert.match(f.el('shared-memory-receipt').textContent,/上次对话带入了 2 个文件/);
   assert.match(f.el('shared-memory-location').textContent,/文件实际在 \/memory\/project/);
   assert.match(f.el('shared-memory-location').textContent,/\.memory 是它的快捷方式/);
-});
-
-test('自动进度的七家适配器使用同一结果收集边界',()=>{
-  const read=p=>readFileSync(new URL(`../${p}`,import.meta.url),'utf8');
-  assert.match(read('src-tauri/src/conversation_chat.rs'),/shared_memory::observe\(app/);
-  assert.match(read('src-tauri/src/codex_chat.rs'),/shared_memory::observe/);
-  assert.match(read('src-tauri/src/lib.rs'),/shared_memory::begin_auto/);
-  assert.match(read('src-tauri/src/lib.rs'),/shared_memory::abort_auto/);
 });
 
 test('共享记忆只在用户确认保存时写入，编辑目标固定不随后台项目切换',async()=>{

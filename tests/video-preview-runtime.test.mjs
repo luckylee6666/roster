@@ -198,5 +198,4 @@ test('文件预览接入指定格式、原生 controls 和各隐藏生命周期�
   assert.match(main, /function closePreview\(force = false\)[\s\S]*?if \(!force && isFileEditorDirty\(\)\)/);
   assert.match(main, /function collapseDock\(\)[\s\S]*?projectVideoPreview\.pause\(\)/);
   assert.match(main, /if \(document\.hidden\)[\s\S]*?projectVideoPreview\?\.pause\(\)/);
-  assert.match(main, /onViewChange: view => \{[\s\S]*?projectVideoPreview\.pause\(\)/);
 });

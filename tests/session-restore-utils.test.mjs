@@ -132,12 +132,9 @@ test('工具识别兼容绝对路径命令', () => {
   assert.equal(cliToolName('claude'), 'claude');
 });
 
-test('开发模式 Codex 续接带上会话模式写入的原生传输别名，且与 Rust 常量一致', async () => {
-  const rust = await readFile(new URL('../src-tauri/src/codex_chat.rs', import.meta.url), 'utf8');
-  const config = rust.match(/const NATIVE_PROVIDER_CONFIG: &str = "(.*)";/)?.[1]
-    ?.replace(/\\"/g, '"');
+test('Codex 续接保留原生传输别名兼容历史会话', async () => {
   const { CODEX_NATIVE_PROVIDER_CONFIG } = await import('../src/session-restore-utils.js');
-  assert.equal(CODEX_NATIVE_PROVIDER_CONFIG, config);
+  assert.match(CODEX_NATIVE_PROVIDER_CONFIG, /roster_openai_native/);
   const command = resumeCliCommand('codex', '01a06112-9959-7852-ab59-b177c7570d30');
   assert.equal(command.startsWith('codex -c '), true);
   assert.match(command, /roster_openai_native/);

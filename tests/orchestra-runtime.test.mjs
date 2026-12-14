@@ -24,7 +24,7 @@ test('协作弹窗从 CLI 登记表动态生成单选大脑和多选干活终端
   assert.match(main, /availableTools\.map\(tool => orchestraPickHtml\(tool, 'worker', config\)\)/);
   assert.doesNotMatch(orchestraRuntime, /<small>未安装<\/small>/);
   assert.match(main, /type = role === 'brain' \? 'radio' : 'checkbox'/);
-  assert.match(main, /class="action-btn orchestra-btn-card"/);
+  assert.match(main, /ws-cli-orchestra/);
   assert.match(main, /开协作/);
   assert.match(orchestraModal, /id="orchestra-overlay"/);
   assert.match(orchestraModal, /id="orchestra-brain-picks"/);

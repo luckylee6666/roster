@@ -7,6 +7,9 @@ export const NATIVE_ESC_OVERLAY_SELECTORS = [
   '#terminal-switcher-panel:not([hidden])',
   '#terminal-font-menu.active',
   '#workspace-mode-menu.active',
+  '#project-context-menu.active',
+  '#project-cli-picker.active',
+  '.cli-launch-menu',
   '.term-diy.active',
   '.group-rename-input',
 ];
