@@ -7,10 +7,10 @@ const page = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8')
 const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 const tools = readFileSync(new URL('../src/cli-tools.js', import.meta.url), 'utf8');
 
-test('项目卡片底部列出本机已装 CLI，一点即开', () => {
-  assert.match(main, /class="card-foot"/);
+test('项目列表用分体 CLI 按钮与弹出选择器列出本机已装 CLI，一点即开', () => {
+  assert.match(main, /class="ws-cli-split"/);
   assert.match(main, /class="card-cli-row"/);
-  assert.match(main, /function cardCliButtonsHtml/);
+  assert.match(main, /function openProjectCliPicker/);
   assert.match(main, /function refreshInstalledClis/);
   assert.match(main, /invoke\('list_installed_clis'/);
   assert.match(main, /installedCliIds \?\?= \[\]/);
@@ -19,12 +19,10 @@ test('项目卡片底部列出本机已装 CLI，一点即开', () => {
   assert.match(main, /installedCliProbeRevision/);
   assert.match(main, /INSTALLED_CLI_MAX_RETRIES = 2/);
   assert.match(main, /!detected\.length && installedCliProbeRetries < INSTALLED_CLI_MAX_RETRIES/);
-  assert.match(main, /void openTerminal\(p, btn\.dataset\.cmd\)/);
+  assert.match(main, /void openTerminal\(project, cmd\)/);
   assert.doesNotMatch(main, /class="action-btn terminal-btn"/);
-  // 按钮只保留工具色标，去掉重复文字、前缀标签和外层盒
   assert.doesNotMatch(main, /card-cli-label/);
   assert.doesNotMatch(main, /card-cli-name/);
-  assert.match(styles, /\.card-foot\b/);
   assert.match(styles, /\.card-cli-row\b/);
   assert.match(styles, /\.card-cli-btn\b/);
   assert.match(styles, /\.term-tab-tool\.tool-mimo\b/);

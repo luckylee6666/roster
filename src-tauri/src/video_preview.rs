@@ -106,7 +106,7 @@ fn open_video(project: &str, path: &str) -> Result<Video, String> {
     if !root.is_dir() || !target.starts_with(&root) {
         return Err("只能预览当前项目中的视频".into());
     }
-    let file = crate::conversation_media::open_project_regular_file(&root, &target)?;
+    let file = crate::safe_file::open_project_regular_file(&root, &target)?;
     let metadata = file.metadata().map_err(|_| "无法读取视频信息")?;
     if !metadata.is_file() || metadata.len() == 0 {
         return Err("这不是可播放的视频文件".into());

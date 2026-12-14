@@ -1,23 +1,25 @@
 Cross-platform desktop app: macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 跨平台桌面版：macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 
-## What's new in v1.10.1 / 本版更新
+## What's new in v1.11.0 / 本版更新
 
 ### English
 
-- Switch between open terminals from the Developer sidebar. Click a project to return to its last-used terminal, or select a specific CLI. A dot marks terminals waiting for attention. When tabs overflow in a narrow companion layout, use the searchable terminal list.
-- Open the file tree and project sessions together on the right using the folder button. The sidebar starts collapsed and remembers its width and open state.
-- Fix missing characters when several terminals are open by limiting WebGL rendering to visible panes.
+- **Unified dark CLI workbench:** Removed Conversation mode and phone chat control, making the full-screen dark CLI workspace the single main interface with a pinned **Projects** tab in the header.
+- **Projects overview & sidebar integration:** Manage projects (create, edit, scan import, group, delete), view Git branches, and launch CLIs from one split button per project row (defaulting to the last-used CLI, with a dropdown for all installed CLIs). **Proxy** and **Phone remote** status buttons stay anchored at the bottom of the left sidebar, and all dialogs use a unified dark theme.
+- **OpenCode v2 sessions & right-rail tools:** Added OpenCode v2 (`session_v2` / `session_message` / `session_part`) compatibility for listing, preview, size budgeting, handoff, and deletion, plus lightweight filtering, preview, and delete controls in the right session rail.
+- **Terminal-only phone remote:** Simplified the mobile web UI to pure terminal mirroring with PIN auth and local touch scrollback.
 
 ### 中文
 
-- 开发模式左栏按项目列出打开的终端。点项目名回到最近使用的终端，点 CLI 切到具体会话，待处理终端用圆点提示。伴生模式窄窗口放不下标签时，可搜索全部终端。
-- 文件树与项目会话移至右栏，默认收起。点文件夹按钮展开，支持拖宽并记住开合状态。
-- 修复打开多个终端后切换标签时出现的缺字，仅对可见窗格启用 WebGL 渲染。
+- **深色 CLI 主工作台一体化**：移除对话模式与手机遥控对话，取消旧浅色项目页与抽屉壳，顶栏固定「项目」一级标签，与运行中终端无缝平级切换。
+- **项目、代理与手机远程全融合**：项目总览支持分组筛选、`⌘/Ctrl + K` 搜索、扫描导入、新建/编辑/删除及完整 Git 分支状态，每行收拢为单个「上次用的 CLI ▾」分体启动按钮；左栏置顶运行中终端，底部常驻带状态点的「代理」与「手机远程」入口；所有弹窗统一深色皮肤。
+- **OpenCode v2 兼容与右栏会话补全**：兼容 OpenCode v2（`session_v2` / `session_message` / `session_part`）会话的列表、预览、体积估算（排除 git snapshot 元数据）、交接与级联删除；右栏会话区补齐筛选、预览与删除。
+- **手机远程回归纯终端镜像**：精简为纯粹的终端实时镜像与按键输入，保留局域网/Tailscale 鉴权与本地触摸滚动。
 
 ## Phone remote / 手机远程
 
-1. In Roster, click「手机远程」(bottom of the conversation sidebar, or the Developer-mode header) and choose「保持连接，收起面板」/ 在 Roster 里点「手机远程」，选「保持连接，收起面板」
+1. In Roster, click「手机远程」at the bottom of the left sidebar and choose「保持连接，收起面板」/ 在 Roster 左栏底部点「手机远程」，选「保持连接，收起面板」
 2. Scan the QR code with the phone — same Wi-Fi uses the LAN code, away from home use the Tailscale code / 用手机扫码：同一 WiFi 扫「局域网」码，出门扫「Tailscale」码
 3. If macOS asks whether Roster may accept incoming connections, choose Allow / macOS 问是否允许 Roster 接受传入连接时点「允许」
 
@@ -25,7 +27,7 @@ Security: LAN + PIN over plain HTTP, private-network and Tailscale peers only �
 
 ## Android app / 安卓 App
 
-`Roster-Remote_1.10.1_android.apk` is our own small Android shell for the phone remote (source in `mobile-android/`, package `com.lucky.roster.remote`). The UI comes from your computer, so updating the desktop app is what brings phone fixes; reinstalling the APK is optional. / `Roster-Remote_1.10.1_android.apk` 是我们自己的安卓外壳 App（源码在 `mobile-android/`，包名 `com.lucky.roster.remote`）。界面由电脑提供，手机端的修复靠更新电脑上的 Roster 生效，APK 不重装也行。
+`Roster-Remote_1.11.0_android.apk` is our own small Android shell for the phone remote (source in `mobile-android/`, package `com.lucky.roster.remote`). The UI comes from your computer, so updating the desktop app is what brings phone fixes; reinstalling the APK is optional. / `Roster-Remote_1.11.0_android.apk` 是我们自己的安卓外壳 App（源码在 `mobile-android/`，包名 `com.lucky.roster.remote`）。界面由电脑提供，手机端的修复靠更新电脑上的 Roster 生效，APK 不重装也行。
 
 1. Download the APK on the phone and allow installing from this source when asked / 手机下载 APK，按提示允许安装未知来源应用
 2. It is signed with a debug key for sideloading, so the system may warn that the app is unrecognised — choose to install anyway / 用调试证书签名、供侧载安装，系统可能提示来源未知，选「仍然安装」

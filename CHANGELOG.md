@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. 本项目的更新记录如下。
 
+## v1.11.0
+
+### English
+
+- **Unified dark CLI workbench.** Remove Conversation mode and phone-remote chat control, promoting the full-screen dark CLI workspace to the sole interface. A pinned **Projects** tab in the unified header switches smoothly between the dark project overview and open terminals with zero drawer overlays.
+- **Streamlined project overview & sidebar.** Filter projects by group or search (`⌘/Ctrl + K`), inspect full Git branch and working-tree status, and launch with one clean split CLI button per row (defaulting to each project's last-used CLI, with a dropdown for all installed CLIs plus explicit full-access entries for `cmd` and `agy`). The left sidebar keeps running terminals on top, collapsible groups below, and persistent **Proxy** and **Phone remote** status buttons anchored at the bottom. All application dialogs now share the dark palette.
+- **Right-rail session management & OpenCode v2 compatibility.** Add lightweight session filtering plus hover preview and delete controls in the right sidebar's session rail. Support OpenCode v2 SQLite tables (`session_v2`, `session_message`, `session_part`) for history listing, preview, size estimation (excluding non-context git snapshot metadata), cross-CLI handoff, and cascading deletion, while keeping OpenCode v1, MiMo Code, and Kilo compatible.
+- **Terminal-only phone remote.** Simplify the LAN/Tailscale phone web client to pure terminal mirroring, retaining PIN auth, touch scrollback, and mouse-report stripping.
+
+### 中文
+
+- **深色 CLI 主工作台一体化。** 移除对话工作台与手机遥控对话，去掉旧浅色卡片页和抽屉壳，将深色多项目 CLI 终端直接升格为唯一主界面；顶栏最左固定「项目」标签，与运行中终端平级切换，无抽屉动画和明暗割裂。
+- **清爽的项目总览与侧栏。** 停留在「项目」视图时铺满深色项目列表，支持分组筛选、实时搜索（`⌘/Ctrl + K`）、扫描导入、新建/编辑/删除与完整 Git 分支状态；每行收拢为单个「上次用的 CLI ▾」分体按钮（点左半直接续接启动，点 `▾` 选其他已装 CLI，含 `cmd`/`agy` 显式完全访问入口和空白终端）。左栏上半置顶「运行中」终端、下半默认折叠分组，底部常驻带状态指示点的「代理」和「手机远程」按钮；全应用弹窗统一深色化。
+- **右栏会话管理与 OpenCode v2 兼容。** 右栏底部「会话」区补齐轻量筛选及悬停预览/删除，并兼容 OpenCode v2（`session_v2` / `session_message` / `session_part`）的列表、预览、体积估算（排除非对话的 git snapshot 元数据）、跨 CLI 交接与级联删除，同时保持 OpenCode v1、MiMo Code 与 Kilo 兼容。
+- **手机远程回归纯终端镜像。** 精简局域网/Tailscale 手机端为纯粹的终端镜像查看与操作，保留 6 位 PIN 鉴权、本地触摸滚动与鼠标上报过滤。
+
 ## v1.10.1
 
 ### English

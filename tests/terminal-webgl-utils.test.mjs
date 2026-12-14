@@ -89,7 +89,7 @@ test('main.js 按可见窗格同步 WebGL、收窄透明通道并在前台恢复
   assert.match(main, /function syncVisibleSessionWebgl\(/);
   assert.match(main, /detach\.forEach[\s\S]{0,220}attach\.forEach/);
   assert.match(main, /function renderTerminalPaneLayout\(\)[\s\S]{0,2400}syncVisibleSessionWebgl\(\)/);
-  assert.match(main, /function openDock\(\)[\s\S]{0,400}syncVisibleSessionWebgl\(/);
-  assert.match(main, /function collapseDock\(\)[\s\S]{0,600}syncVisibleSessionWebgl\(/);
+  assert.match(main, /function setCenterView\(view\)[\s\S]{0,600}syncVisibleSessionWebgl\(\)/);
+  assert.match(main, /function setCenterView\(view\)[\s\S]{0,900}syncVisibleSessionWebgl\(\{ forceClearAtlas: true \}\)/);
   assert.match(main, /scheduleVisibleAtlasRefresh\(\)/);
 });

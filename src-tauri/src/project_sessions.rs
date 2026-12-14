@@ -1,7 +1,3 @@
-use crate::conversation_media::{
-    codex_generated_image_result, generated_image_attachment, inline_image_attachment,
-    ConversationAttachment,
-};
 use crate::project_memory::encode_claude_project_dir;
 use crate::session_budget::SessionBudget;
 use serde::{Deserialize, Serialize};
@@ -22,14 +18,7 @@ const TRANSCRIPT_FILE_READ_LIMIT: u64 = 32 * 1024 * 1024;
 // Claude 转录单行可能非常长（大段粘贴、工具结果）。逐行读取时给每行封顶，
 // 避免一行就把内存拉爆。
 const TRANSCRIPT_LINE_LIMIT: usize = 256 * 1024;
-// Codex appends compaction/guardian state without removing original messages.
-// Leave bounded headroom so a compaction does not immediately hide old chat.
-const CODEX_TRANSCRIPT_FILE_READ_LIMIT: u64 = 64 * 1024 * 1024;
 const CODEX_HEADER_READ_LIMIT: usize = 1024 * 1024;
-const TRANSCRIPT_MESSAGE_LIMIT: usize = 500;
-const TRANSCRIPT_TEXT_BYTE_LIMIT: usize = 2 * 1024 * 1024;
-const TRANSCRIPT_INLINE_IMAGE_LIMIT: usize = 8 * 1024 * 1024;
-const TRANSCRIPT_ATTACHMENT_LIMIT: usize = 32;
 // Pi stores one JSONL file per session. Keep discovery and transcript parsing bounded even
 // when a user points PI_CODING_AGENT_SESSION_DIR at a directory shared by many projects.
 const PI_SESSION_SCAN_LIMIT: usize = 2_000;
@@ -94,25 +83,6 @@ pub struct SessionHandoffPreview {
     pub source_title: String,
     pub source_at_ms: u64,
     pub messages: Vec<SessionHandoffMessage>,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConversationTranscriptMessage {
-    pub role: String,
-    pub text: String,
-    pub attachments: Vec<ConversationAttachment>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConversationTranscriptPreview {
-    pub source_tool: String,
-    pub source_id: String,
-    pub source_title: String,
-    pub source_at_ms: u64,
-    pub messages: Vec<ConversationTranscriptMessage>,
     pub truncated: bool,
 }
 
@@ -313,7 +283,7 @@ fn open_pi_file(path: &Path) -> Result<fs::File, String> {
     }
     // The metadata check rejects ordinary final-component links. The platform helper then
     // opens the file and validates the final handle beneath this directory to close parent swaps.
-    let file = crate::conversation_media::open_project_regular_file(parent, path)?;
+    let file = crate::safe_file::open_project_regular_file(parent, path)?;
     if !file
         .metadata()
         .map_err(|_| "无法读取 Pi 会话元数据".to_string())?
@@ -402,13 +372,6 @@ fn pi_session_directory_with_home(cwd: &str, home: &Path) -> Result<PathBuf, Str
     )
 }
 
-/// Resolve the effective Pi session directory for a project. The path follows Pi's native
-/// agent/session environment and settings rather than creating a Roster-owned history store.
-pub(crate) fn pi_session_directory(cwd: &str) -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or_else(|| "找不到用户主目录".to_string())?;
-    pi_session_directory_with_home(cwd, &home)
-}
-
 fn parse_rfc3339_ms(value: &str) -> Option<u64> {
     chrono::DateTime::parse_from_rfc3339(value.trim())
         .ok()
@@ -457,7 +420,39 @@ fn file_bytes(path: &Path) -> u64 {
     path.metadata().map(|meta| meta.len()).unwrap_or(0)
 }
 
-/// 一家 SQLite 会话库的单会话体积。`part.data` 存消息体，用
+fn sqlite_has_table(connection: &rusqlite::Connection, table: &str) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1
+             )",
+            rusqlite::params![table],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|exists| exists != 0)
+        .unwrap_or(false)
+}
+
+fn sqlite_table_has_column(connection: &rusqlite::Connection, table: &str, column: &str) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2
+             )",
+            rusqlite::params![table, column],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|exists| exists != 0)
+        .unwrap_or(false)
+}
+
+fn sqlite_uses_v2_schema(connection: &rusqlite::Connection) -> bool {
+    sqlite_has_table(connection, "session_v2")
+        && sqlite_has_table(connection, "session_message")
+        && sqlite_has_table(connection, "session_part")
+}
+
+/// 一家 SQLite 会话库的单会话体积。v1 的 `part.data` 存消息体，用
 /// `LENGTH(CAST(data AS BLOB))` 取 UTF-8 字节数（`LENGTH(text)` 数的是字符，中文会少算）。
 /// 查询失败（旧 schema、库损坏）就保持"体积未知"，绝不猜。
 fn sqlite_sizes_into(
@@ -496,6 +491,84 @@ fn sqlite_sizes_into(
     for session in sessions.iter_mut() {
         if let Some(bytes) = sizes.get(&session.id) {
             session.budget = SessionBudget::for_bytes(provider_id, *bytes);
+        }
+    }
+}
+
+/// OpenCode v2 会话体积：累加原生 `session_part.data`、用户消息 `session_message.data`
+/// 以及从 v1 迁移过来的 `assistant` `$.content` 数组；不计 `assistant` 上的 git `snapshot`
+/// 文件列表等非对话元数据，避免少量轮次的正常会话被误判超窗拦截。
+fn sqlite_v2_sizes_into(
+    connection: &rusqlite::Connection,
+    provider_id: &str,
+    sessions: &mut [ProjectHistorySession],
+) {
+    if sessions.is_empty() {
+        return;
+    }
+    let has_messages = sqlite_has_table(connection, "session_message");
+    let has_parts = sqlite_has_table(connection, "session_part");
+    if !has_messages && !has_parts {
+        return;
+    }
+    let placeholders = std::iter::repeat_n("?", sessions.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let ids = sessions
+        .iter()
+        .map(|session| session.id.clone())
+        .collect::<Vec<_>>();
+    let mut totals = std::collections::HashMap::<String, u64>::new();
+
+    if has_parts {
+        let sql = format!(
+            "SELECT session_id, COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0)
+             FROM session_part
+             WHERE session_id IN ({placeholders})
+             GROUP BY session_id"
+        );
+        if let Ok(mut statement) = connection.prepare(&sql) {
+            if let Ok(rows) = statement.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }) {
+                for (id, bytes) in rows.flatten() {
+                    *totals.entry(id).or_default() += bytes.max(0) as u64;
+                }
+            }
+        }
+    }
+
+    if has_messages {
+        let sql = format!(
+            "SELECT session_id, COALESCE(SUM(
+                 CASE
+                     WHEN type = 'user' THEN LENGTH(CAST(data AS BLOB))
+                     WHEN type = 'assistant'
+                          AND json_valid(data)
+                          AND json_type(data, '$.content') = 'array'
+                          AND json_array_length(data, '$.content') > 0
+                         THEN LENGTH(CAST(json_extract(data, '$.content') AS BLOB))
+                     ELSE 0
+                 END
+             ), 0)
+             FROM session_message
+             WHERE session_id IN ({placeholders})
+             GROUP BY session_id"
+        );
+        if let Ok(mut statement) = connection.prepare(&sql) {
+            if let Ok(rows) = statement.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }) {
+                for (id, bytes) in rows.flatten() {
+                    *totals.entry(id).or_default() += bytes.max(0) as u64;
+                }
+            }
+        }
+    }
+
+    for session in sessions.iter_mut() {
+        if let Some(bytes) = totals.get(&session.id).copied().filter(|&b| b > 0) {
+            session.budget = SessionBudget::for_bytes(provider_id, bytes);
         }
     }
 }
@@ -1303,9 +1376,8 @@ fn open_codex_session_file(
     if !entry.is_file() || entry.file_type().is_symlink() {
         return Err("找不到这个 Codex 会话".into());
     }
-    let mut file =
-        crate::conversation_media::open_project_regular_file(&canonical_parent, &canonical_path)
-            .map_err(|_| "找不到这个 Codex 会话".to_string())?;
+    let mut file = crate::safe_file::open_project_regular_file(&canonical_parent, &canonical_path)
+        .map_err(|_| "找不到这个 Codex 会话".to_string())?;
     if !file
         .metadata()
         .map_err(|_| "找不到这个 Codex 会话".to_string())?
@@ -1422,14 +1494,33 @@ fn list_sqlite_sessions_from_db(
     }
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
-    let Ok(mut statement) = connection.prepare(
-        "SELECT id, title, time_updated, directory
+    let is_v2 = sqlite_has_table(&connection, "session_v2");
+    let query = if is_v2 {
+        if sqlite_table_has_column(&connection, "session_v2", "time_archived") {
+            "SELECT id, COALESCE(title, ''), time_updated, directory
+             FROM session_v2
+             WHERE (parent_id IS NULL OR parent_id = '')
+               AND time_archived IS NULL
+               AND directory IN (?1, ?2, ?3)
+             ORDER BY time_updated DESC
+             LIMIT ?4"
+        } else {
+            "SELECT id, COALESCE(title, ''), time_updated, directory
+             FROM session_v2
+             WHERE (parent_id IS NULL OR parent_id = '')
+               AND directory IN (?1, ?2, ?3)
+             ORDER BY time_updated DESC
+             LIMIT ?4"
+        }
+    } else {
+        "SELECT id, COALESCE(title, ''), time_updated, directory
          FROM session
          WHERE (parent_id IS NULL OR parent_id = '')
            AND directory IN (?1, ?2, ?3)
          ORDER BY time_updated DESC
-         LIMIT ?4",
-    ) else {
+         LIMIT ?4"
+    };
+    let Ok(mut statement) = connection.prepare(query) else {
         return Vec::new();
     };
     let rows = statement.query_map(
@@ -1462,7 +1553,11 @@ fn list_sqlite_sessions_from_db(
             break;
         }
     }
-    sqlite_sizes_into(&connection, tool, &mut sessions);
+    if is_v2 {
+        sqlite_v2_sizes_into(&connection, tool, &mut sessions);
+    } else {
+        sqlite_sizes_into(&connection, tool, &mut sessions);
+    }
     sessions
 }
 
@@ -2179,12 +2274,6 @@ fn resolve_pi_session_path_in_directory(
     }
 }
 
-/// Resolve a complete Pi session ID to the single native JSONL file owned by this project.
-pub(crate) fn resolve_pi_session_path(cwd: &str, id: &str) -> Result<PathBuf, String> {
-    let directory = pi_session_directory(cwd)?;
-    resolve_pi_session_path_in_directory(cwd, id, &directory)
-}
-
 fn resolve_pi_session_path_with_home(cwd: &str, id: &str, home: &Path) -> Result<PathBuf, String> {
     let directory = pi_session_directory_with_home(cwd, home)?;
     resolve_pi_session_path_in_directory(cwd, id, &directory)
@@ -2314,7 +2403,7 @@ fn delete_pi_session_windows(
     let mut file = options
         .open(path)
         .map_err(|_| "无法安全打开 Pi 会话文件".to_string())?;
-    crate::conversation_media::validate_opened_project_file(directory, &file)?;
+    crate::safe_file::validate_opened_project_file(directory, &file)?;
     // SAFETY: zero is a valid initial byte pattern for this Win32 output structure.
     let mut information = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
     // SAFETY: file owns a live handle and information is writable for the API call.
@@ -2673,306 +2762,6 @@ fn qwen_handoff_message(value: &serde_json::Value) -> Option<SessionHandoffMessa
     })
 }
 
-fn transcript_role<'a>(tool: &str, value: &'a serde_json::Value) -> Option<&'a str> {
-    match tool {
-        "claude" => {
-            if value.get("isSidechain").and_then(|item| item.as_bool()) == Some(true) {
-                return None;
-            }
-            match value.get("type").and_then(|item| item.as_str())? {
-                "user" => Some("user"),
-                "assistant" => Some("assistant"),
-                _ => None,
-            }
-        }
-        "codex" => {
-            if value.get("type").and_then(|item| item.as_str()) != Some("response_item") {
-                return None;
-            }
-            let payload = value.get("payload")?;
-            if payload.get("type").and_then(|item| item.as_str()) != Some("message") {
-                return None;
-            }
-            match payload.get("role").and_then(|item| item.as_str())? {
-                "user" => Some("user"),
-                "assistant" => Some("assistant"),
-                _ => None,
-            }
-        }
-        "grok" => {
-            let role = value.get("type").and_then(|item| item.as_str())?;
-            if role == "user" && value.get("synthetic_reason").is_some() {
-                return None;
-            }
-            match role {
-                "user" => Some("user"),
-                "assistant" => Some("assistant"),
-                _ => None,
-            }
-        }
-        "qwen" => match value.get("type").and_then(|item| item.as_str())? {
-            "user" => Some("user"),
-            "assistant" => Some("assistant"),
-            _ => None,
-        },
-        "cmd" => commandcode_entry_role(value),
-        _ => None,
-    }
-}
-
-fn inline_data_url_from_item(item: &serde_json::Value) -> Option<String> {
-    for key in ["url", "image_url"] {
-        if let Some(url) = item.get(key).and_then(|value| value.as_str()) {
-            if url.starts_with("data:image/") {
-                return Some(url.to_string());
-            }
-        }
-    }
-    for key in ["source", "inlineData", "inline_data"] {
-        let Some(source) = item.get(key) else {
-            continue;
-        };
-        if let Some(url) = source
-            .as_str()
-            .filter(|value| value.starts_with("data:image/"))
-        {
-            return Some(url.to_string());
-        }
-        let mime = source
-            .get("media_type")
-            .or_else(|| source.get("mime_type"))
-            .or_else(|| source.get("mimeType"))
-            .and_then(|value| value.as_str());
-        let data = source.get("data").and_then(|value| value.as_str());
-        if let (Some(mime), Some(data)) = (mime, data) {
-            if mime.starts_with("image/") {
-                return Some(format!("data:{mime};base64,{data}"));
-            }
-        }
-    }
-    let mime = item
-        .get("media_type")
-        .or_else(|| item.get("mime_type"))
-        .or_else(|| item.get("mimeType"))
-        .and_then(|value| value.as_str());
-    let data = item.get("data").and_then(|value| value.as_str());
-    match (mime, data) {
-        (Some(mime), Some(data)) if mime.starts_with("image/") => {
-            Some(format!("data:{mime};base64,{data}"))
-        }
-        _ => None,
-    }
-}
-
-fn transcript_content_items<'a>(
-    tool: &str,
-    value: &'a serde_json::Value,
-) -> Vec<&'a serde_json::Value> {
-    let content = match tool {
-        "claude" => value
-            .get("message")
-            .and_then(|message| message.get("content")),
-        "codex" => value
-            .get("payload")
-            .and_then(|payload| payload.get("content")),
-        "grok" => value.get("content"),
-        "qwen" => value
-            .get("message")
-            .and_then(|message| message.get("parts")),
-        "cmd" => value
-            .get("message")
-            .and_then(|message| message.get("content")),
-        _ => None,
-    };
-    content
-        .and_then(|items| items.as_array())
-        .map(|items| items.iter().collect())
-        .unwrap_or_default()
-}
-
-/// 正文里的 `[Image N]` / `[Image #N]` 占位按消息里第几个图片项编号（跳过的
-/// 也算）。这里只判断"这是个会占号的图片项"，不要求真能还原成 data URL。
-fn transcript_image_slot(item: &serde_json::Value) -> bool {
-    let typed = item
-        .get("type")
-        .and_then(|value| value.as_str())
-        .is_some_and(|value| value.contains("image"));
-    typed
-        || item.get("image_url").is_some()
-        || item.get("image").is_some()
-        || item.get("inlineData").is_some()
-        || item.get("inline_data").is_some()
-}
-
-fn codex_transcript_image_item(value: &serde_json::Value) -> Option<&serde_json::Value> {
-    match value.get("type").and_then(serde_json::Value::as_str) {
-        Some("event_msg")
-            if value
-                .pointer("/payload/type")
-                .and_then(serde_json::Value::as_str)
-                == Some("item_completed") =>
-        {
-            value.pointer("/payload/item")
-        }
-        Some("response_item") => value.get("payload"),
-        _ => None,
-    }
-    .filter(|item| codex_generated_image_result(item).is_some())
-}
-
-fn transcript_message_from_value(
-    tool: &str,
-    value: &serde_json::Value,
-    remaining_image_bytes: &mut usize,
-    attachment_count: &mut usize,
-) -> Option<ConversationTranscriptMessage> {
-    // Recover generated raster results from Codex's own history, not arbitrary
-    // savedPath files. This also restores a result produced before a UI error.
-    if tool == "codex" && *attachment_count < TRANSCRIPT_ATTACHMENT_LIMIT {
-        let image = codex_transcript_image_item(value);
-        if let Some(encoded) = image.and_then(codex_generated_image_result) {
-            if let Some(attachment) = generated_image_attachment(encoded, remaining_image_bytes) {
-                *attachment_count += 1;
-                return Some(ConversationTranscriptMessage {
-                    role: "assistant".into(),
-                    text: String::new(),
-                    attachments: vec![attachment],
-                });
-            }
-        }
-    }
-    let role = transcript_role(tool, value)?;
-    let base = match tool {
-        "claude" => claude_handoff_message(value),
-        "codex" => codex_handoff_message(value),
-        "grok" => grok_handoff_message(value),
-        "qwen" => qwen_handoff_message(value),
-        "cmd" => commandcode_handoff_message(value),
-        _ => None,
-    };
-    let mut attachments = Vec::new();
-    // 与 SQLite 路径同一套编号语义：占位按图片项序号删，跳过的图不能重排
-    // 后面的编号，否则会删掉别的图的占位文本。
-    let mut attached_indices = Vec::new();
-    let mut image_index = 0usize;
-    if *attachment_count < TRANSCRIPT_ATTACHMENT_LIMIT && *remaining_image_bytes > 0 {
-        for item in transcript_content_items(tool, value) {
-            if !transcript_image_slot(item) {
-                continue;
-            }
-            image_index += 1;
-            if *attachment_count >= TRANSCRIPT_ATTACHMENT_LIMIT || *remaining_image_bytes == 0 {
-                continue;
-            }
-            let Some(data_url) = inline_data_url_from_item(item) else {
-                continue;
-            };
-            let alt = format!("会话图片 {}", *attachment_count + 1);
-            if let Some(attachment) =
-                inline_image_attachment(&data_url, &alt, remaining_image_bytes)
-            {
-                attachments.push(attachment);
-                attached_indices.push(image_index);
-                *attachment_count += 1;
-            }
-        }
-    }
-    let mut text = base.map(|message| message.text).unwrap_or_default();
-    if !attachments.is_empty() {
-        for index in attached_indices {
-            // 先连尾随空格一起删，免得句子中间留下双空格；空格不匹配时再删裸占位。
-            text = text
-                .replace(&format!("[Image {index}] "), "")
-                .replace(&format!("[Image #{index}] "), "")
-                .replace(&format!("[Image {index}]"), "")
-                .replace(&format!("[Image #{index}]"), "");
-        }
-        text = sanitize_handoff_text(&text);
-    }
-    if text.is_empty() && attachments.is_empty() {
-        return None;
-    }
-    Some(ConversationTranscriptMessage {
-        role: role.into(),
-        text,
-        attachments,
-    })
-}
-
-fn jsonl_transcript_candidates(buf: &str, tool: &str) -> Vec<ConversationTranscriptMessage> {
-    let mut remaining_image_bytes = TRANSCRIPT_INLINE_IMAGE_LIMIT;
-    let mut attachment_count = 0;
-    let mut candidates = Vec::new();
-    let mut generated_image_ids = std::collections::HashSet::new();
-    for line in buf.lines().rev() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if tool == "codex" {
-            if let Some(id) = codex_transcript_image_item(&value)
-                .and_then(|item| item.get("id"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|id| !id.is_empty() && id.len() <= 160)
-            {
-                // Stop tracking after the attachment cap; rejected old images
-                // must not create an unbounded set while scanning the tail.
-                if generated_image_ids.contains(id) {
-                    continue;
-                }
-                if generated_image_ids.len() < TRANSCRIPT_ATTACHMENT_LIMIT {
-                    generated_image_ids.insert(id.to_owned());
-                }
-            }
-        }
-        if let Some(message) = transcript_message_from_value(
-            tool,
-            &value,
-            &mut remaining_image_bytes,
-            &mut attachment_count,
-        ) {
-            candidates.push(message);
-            if candidates.len() > TRANSCRIPT_MESSAGE_LIMIT {
-                break;
-            }
-        }
-    }
-    candidates.reverse();
-    candidates
-}
-
-fn limit_transcript_messages(
-    candidates: Vec<ConversationTranscriptMessage>,
-    source_truncated: bool,
-) -> (Vec<ConversationTranscriptMessage>, bool) {
-    let mut remaining = TRANSCRIPT_TEXT_BYTE_LIMIT;
-    let mut selected = Vec::new();
-    let mut truncated = source_truncated || candidates.len() > TRANSCRIPT_MESSAGE_LIMIT;
-    for message in candidates.iter().rev().take(TRANSCRIPT_MESSAGE_LIMIT) {
-        if remaining == 0 {
-            truncated = true;
-            break;
-        }
-        let text = if message.text.len() > remaining {
-            truncated = true;
-            let mut end = remaining.min(message.text.len());
-            while end > 0 && !message.text.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.text[..end].to_string()
-        } else {
-            message.text.clone()
-        };
-        remaining = remaining.saturating_sub(text.len());
-        selected.push(ConversationTranscriptMessage {
-            role: message.role.clone(),
-            text,
-            attachments: message.attachments.clone(),
-        });
-    }
-    selected.reverse();
-    (selected, truncated)
-}
-
 fn read_lossy_tail(path: &Path, limit: u64) -> Result<(String, bool), String> {
     read_lossy_tail_from_file(
         fs::File::open(path).map_err(|error| error.to_string())?,
@@ -3270,15 +3059,21 @@ fn preview_sqlite_session(
     let normalized = crate::project_memory::normalize_project_cwd(cwd);
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
+    let table = if sqlite_has_table(&connection, "session_v2") {
+        "session_v2"
+    } else {
+        "session"
+    };
+    let query = format!(
+        "SELECT COALESCE(title, ''), time_updated, directory
+         FROM {table}
+         WHERE id = ?1
+           AND (parent_id IS NULL OR parent_id = '')
+           AND directory IN (?2, ?3, ?4)
+         LIMIT 1"
+    );
     let mut statement = connection
-        .prepare(
-            "SELECT title, time_updated, directory
-             FROM session
-             WHERE id = ?1
-               AND (parent_id IS NULL OR parent_id = '')
-               AND directory IN (?2, ?3, ?4)
-             LIMIT 1",
-        )
+        .prepare(&query)
         .map_err(|error| error.to_string())?;
     let row = statement
         .query_row(rusqlite::params![id, normalized, slash, backslash], |row| {
@@ -3309,20 +3104,52 @@ fn delete_sqlite_session(
     session_id: &str,
 ) -> Result<(), String> {
     let id = require_component_id(session_id)?;
-    let connection =
+    let mut connection =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|error| error.to_string())?;
     connection
         .busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|error| error.to_string())?;
-    // OpenCode 的 message/part 表带 ON DELETE CASCADE；不开启外键约束时这里
-    // 只删 session 行，消息与部件会变成永久孤儿（磁盘只涨不缩）。
+    // OpenCode v1 的 message/part 与 v2 的 session_message/session_part 等子表均带
+    // ON DELETE CASCADE；不开启外键约束时只删主表行，消息与部件会变成永久孤儿。
     connection
         .execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|error| error.to_string())?;
     let normalized = crate::project_memory::normalize_project_cwd(cwd);
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
+    if sqlite_has_table(&connection, "session_v2") {
+        let has_legacy_session = sqlite_has_table(&connection, "session");
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let deleted = transaction
+            .execute(
+                "DELETE FROM session_v2
+                 WHERE id = ?1
+                   AND (parent_id IS NULL OR parent_id = '')
+                   AND directory IN (?2, ?3, ?4)",
+                rusqlite::params![id, normalized, slash, backslash],
+            )
+            .map_err(|error| error.to_string())?;
+        if deleted == 0 {
+            return Err(format!("找不到这个 {} 会话", handoff_tool_label(tool)));
+        }
+        // 从 v1 升级上来的库里旧 session 表可能还保留着迁移前副本，顺手清掉。
+        if has_legacy_session {
+            transaction
+                .execute(
+                    "DELETE FROM session
+                     WHERE id = ?1
+                       AND (parent_id IS NULL OR parent_id = '')
+                       AND directory IN (?2, ?3, ?4)",
+                    rusqlite::params![id, normalized, slash, backslash],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())?;
+        return Ok(());
+    }
     let deleted = connection
         .execute(
             "DELETE FROM session
@@ -3687,6 +3514,119 @@ struct SqlitePartGroup {
     parts: Vec<serde_json::Value>,
 }
 
+fn sqlite_v2_inline_parts(role: &str, message_data: &str) -> Vec<serde_json::Value> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(message_data) else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    if role == "user" {
+        if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
+            if !text.is_empty() {
+                parts.push(serde_json::json!({ "type": "text", "text": text }));
+            }
+        }
+        if let Some(files) = value.get("files").and_then(serde_json::Value::as_array) {
+            for file in files {
+                if let Some(mut object) = file.as_object().cloned() {
+                    object.insert("type".into(), serde_json::Value::String("file".into()));
+                    parts.push(serde_json::Value::Object(object));
+                }
+            }
+        }
+    } else if role == "assistant" {
+        if let Some(content) = value.get("content").and_then(serde_json::Value::as_array) {
+            parts.extend(content.iter().cloned());
+        }
+    }
+    parts
+}
+
+fn sqlite_v2_session_part_groups(
+    connection: &rusqlite::Connection,
+    cwd: &str,
+    session_id: &str,
+    part_limit: i64,
+) -> Result<(Vec<SqlitePartGroup>, bool), String> {
+    let normalized = crate::project_memory::normalize_project_cwd(cwd);
+    let slash = format!("{normalized}/");
+    let backslash = format!("{normalized}\\");
+    let mut statement = connection
+        .prepare(
+            "SELECT message_id, message_type, message_data, part_data
+             FROM (
+                 SELECT m.id AS message_id,
+                        m.type AS message_type,
+                        m.data AS message_data,
+                        p.data AS part_data,
+                        m.seq AS message_seq,
+                        COALESCE(p.ordinal, -1) AS part_ordinal
+                 FROM session_message AS m
+                 JOIN session_v2 AS s ON s.id = m.session_id
+                 LEFT JOIN session_part AS p
+                   ON p.message_id = m.id AND p.session_id = m.session_id
+                 WHERE m.session_id = ?1
+                   AND m.type IN ('user', 'assistant')
+                   AND (s.parent_id IS NULL OR s.parent_id = '')
+                   AND s.directory IN (?2, ?3, ?4)
+                 ORDER BY m.seq DESC, part_ordinal DESC
+                 LIMIT ?5
+             )
+             ORDER BY message_seq, part_ordinal",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = statement
+        .query_map(
+            rusqlite::params![
+                session_id,
+                normalized,
+                slash,
+                backslash,
+                part_limit.saturating_add(1)
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = rows
+        .by_ref()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let truncated = rows.len() > part_limit as usize;
+    if truncated {
+        rows.remove(0);
+    }
+    let mut groups: Vec<SqlitePartGroup> = Vec::new();
+    for (message_id, role, message_data, part_data) in rows {
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let extracted = match part_data {
+            Some(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            None => sqlite_v2_inline_parts(&role, &message_data),
+        };
+        if extracted.is_empty() {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(group) if group.message_id == message_id => group.parts.extend(extracted),
+            _ => groups.push(SqlitePartGroup {
+                message_id,
+                role,
+                parts: extracted,
+            }),
+        }
+    }
+    Ok((groups, truncated))
+}
+
 fn sqlite_session_part_groups(
     db_path: &Path,
     cwd: &str,
@@ -3699,6 +3639,9 @@ fn sqlite_session_part_groups(
     let connection =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| error.to_string())?;
+    if sqlite_uses_v2_schema(&connection) {
+        return sqlite_v2_session_part_groups(&connection, cwd, session_id, part_limit);
+    }
     let normalized = crate::project_memory::normalize_project_cwd(cwd);
     let slash = format!("{normalized}/");
     let backslash = format!("{normalized}\\");
@@ -3803,81 +3746,6 @@ fn sqlite_message_candidates_bounded(
         candidates.push(SessionHandoffMessage {
             role: group.role,
             text,
-        });
-    }
-    Ok((candidates, truncated))
-}
-
-fn sqlite_transcript_candidates_bounded(
-    db_path: &Path,
-    cwd: &str,
-    session_id: &str,
-    part_limit: i64,
-) -> Result<(Vec<ConversationTranscriptMessage>, bool), String> {
-    let (groups, truncated) = sqlite_session_part_groups(db_path, cwd, session_id, part_limit)?;
-    let mut remaining_image_bytes = TRANSCRIPT_INLINE_IMAGE_LIMIT;
-    let mut attachment_count = 0usize;
-    let mut candidates = Vec::new();
-    for group in groups {
-        let mut texts = Vec::new();
-        let mut attachments = Vec::new();
-        // 占位符编号按消息里第几个 file part 数（跳过的也算），只删真正恢复成
-        // 图片的那些；否则一跳过就按重排后的序号删，会删错别的图的占位。
-        let mut file_index = 0usize;
-        let mut attached_indices = Vec::new();
-        for part in &group.parts {
-            match part.get("type").and_then(serde_json::Value::as_str) {
-                Some("text") => {
-                    if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
-                        texts.push(text.to_string());
-                    }
-                }
-                // 实测 OpenCode/MiMo 把粘贴/拖入的图片写成 type=file 的 data URL
-                // part；正文里只留 [Image N] 占位。这里按 JSONL 路径同一套魔数与
-                // 体积校验恢复图片，占位文本在有图可显示时去掉。
-                Some("file") => {
-                    file_index += 1;
-                    if attachment_count >= TRANSCRIPT_ATTACHMENT_LIMIT || remaining_image_bytes == 0
-                    {
-                        continue;
-                    }
-                    let Some(data_url) = inline_data_url_from_item(part) else {
-                        continue;
-                    };
-                    let alt = format!("会话图片 {}", attachment_count + 1);
-                    if let Some(attachment) =
-                        inline_image_attachment(&data_url, &alt, &mut remaining_image_bytes)
-                    {
-                        attachments.push(attachment);
-                        attached_indices.push(file_index);
-                        attachment_count += 1;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut text = sanitize_handoff_text(&texts.join("\n"));
-        if !attachments.is_empty() {
-            for index in attached_indices {
-                // 先连尾随空格一起删，免得句子中间留下双空格；空格不匹配时再删裸占位。
-                text = text
-                    .replace(&format!("[Image {index}] "), "")
-                    .replace(&format!("[Image #{index}] "), "")
-                    .replace(&format!("[Image {index}]"), "")
-                    .replace(&format!("[Image #{index}]"), "");
-            }
-            text = sanitize_handoff_text(&text);
-        }
-        if text.is_empty() && attachments.is_empty() {
-            continue;
-        }
-        if attachments.is_empty() && group.role == "user" && is_noise_codex_text(&text) {
-            continue;
-        }
-        candidates.push(ConversationTranscriptMessage {
-            role: group.role,
-            text,
-            attachments,
         });
     }
     Ok((candidates, truncated))
@@ -4023,146 +3891,6 @@ fn source_handoff_messages(
         _ => return Err("还不支持从这个工具交接会话".into()),
     };
     Ok(limit_handoff_messages(candidates, source_truncated))
-}
-
-fn source_transcript_messages(
-    home: &Path,
-    cwd: &str,
-    source_tool: &str,
-    session_id: &str,
-) -> Result<(Vec<ConversationTranscriptMessage>, bool), String> {
-    let (candidates, source_truncated) = match source_tool {
-        "claude" => {
-            let path = claude_session_path(home, cwd, session_id)?;
-            let (buf, truncated) = read_lossy_tail(&path, TRANSCRIPT_FILE_READ_LIMIT)?;
-            (jsonl_transcript_candidates(&buf, "claude"), truncated)
-        }
-        "codex" => {
-            let file = find_codex_session_file(home, cwd, session_id)?;
-            let (buf, truncated) =
-                read_lossy_tail_from_file(file, CODEX_TRANSCRIPT_FILE_READ_LIMIT)?;
-            (jsonl_transcript_candidates(&buf, "codex"), truncated)
-        }
-        "grok" => {
-            let path = grok_session_dir(home, cwd, session_id)?;
-            let history = path.join("chat_history.jsonl");
-            let (mut candidates, truncated) = if history.is_file() {
-                let (buf, truncated) = read_lossy_tail(&history, TRANSCRIPT_FILE_READ_LIMIT)?;
-                (jsonl_transcript_candidates(&buf, "grok"), truncated)
-            } else {
-                (Vec::new(), false)
-            };
-            if candidates.is_empty() {
-                let summary_path = path.join("summary.json");
-                if summary_path.is_file() {
-                    let text = read_utf8_file_bounded(
-                        &summary_path,
-                        TRANSCRIPT_FILE_READ_LIMIT,
-                        "Grok 会话摘要",
-                    )?;
-                    if let Ok(summary) = serde_json::from_str::<serde_json::Value>(&text) {
-                        if let Some(raw) = summary
-                            .get("session_summary")
-                            .and_then(|item| item.as_str())
-                        {
-                            let text = sanitize_handoff_text(raw);
-                            if !text.is_empty() {
-                                candidates.push(ConversationTranscriptMessage {
-                                    role: "assistant".into(),
-                                    text,
-                                    attachments: Vec::new(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            (candidates, truncated)
-        }
-        "qwen" => {
-            let path = qwen_session_path(home, cwd, session_id)?;
-            let (buf, truncated) = read_lossy_tail(&path, TRANSCRIPT_FILE_READ_LIMIT)?;
-            (jsonl_transcript_candidates(&buf, "qwen"), truncated)
-        }
-        "cmd" => {
-            let path = commandcode_session_path(home, cwd, session_id)?;
-            let (buf, truncated) = read_lossy_tail(&path, TRANSCRIPT_FILE_READ_LIMIT)?;
-            (jsonl_transcript_candidates(&buf, "cmd"), truncated)
-        }
-        "agy" => {
-            require_component_id(session_id)?;
-            let history = home.join(".gemini/antigravity-cli/history.jsonl");
-            let (buf, truncated) = read_lossy_tail(&history, TRANSCRIPT_FILE_READ_LIMIT)?;
-            let candidates = buf
-                .lines()
-                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                .filter(|value| {
-                    value.get("conversationId").and_then(|item| item.as_str()) == Some(session_id)
-                        && value
-                            .get("workspace")
-                            .and_then(|item| item.as_str())
-                            .is_some_and(|workspace| same_project_cwd(workspace, cwd))
-                })
-                .filter_map(|value| {
-                    let text = sanitize_handoff_text(
-                        value
-                            .get("display")
-                            .and_then(|item| item.as_str())
-                            .unwrap_or(""),
-                    );
-                    (!text.is_empty()).then(|| ConversationTranscriptMessage {
-                        role: "user".into(),
-                        text,
-                        attachments: Vec::new(),
-                    })
-                })
-                .collect::<Vec<_>>();
-            (candidates, truncated)
-        }
-        "opencode" => {
-            let db = find_opencode_db(home).ok_or_else(|| "找不到 OpenCode 会话库".to_string())?;
-            let (messages, truncated) =
-                sqlite_transcript_candidates_bounded(&db, cwd, session_id, 4000)?;
-            (messages, truncated)
-        }
-        "mimo" => {
-            let db = find_mimo_db(home).ok_or_else(|| "找不到 MiMo Code 会话库".to_string())?;
-            let (messages, truncated) =
-                sqlite_transcript_candidates_bounded(&db, cwd, session_id, 4000)?;
-            (messages, truncated)
-        }
-        "kilo" => {
-            sqlite_transcript_candidates_bounded(&find_kilo_db(home)?, cwd, session_id, 4000)?
-        }
-        _ => return Err("还不支持读取这个工具的历史对话".into()),
-    };
-    Ok(limit_transcript_messages(candidates, source_truncated))
-}
-
-pub fn preview_conversation_transcript_with_home(
-    project_path: &str,
-    source_tool: &str,
-    session_id: &str,
-    home: &Path,
-) -> Result<ConversationTranscriptPreview, String> {
-    let cwd = require_cwd(project_path)?;
-    let source_tool = source_tool.trim();
-    let (messages, truncated) = source_transcript_messages(home, &cwd, source_tool, session_id)?;
-    let source = preview_project_session_with_home(project_path, source_tool, session_id, home)?;
-    if messages.is_empty() {
-        return Err(format!(
-            "这个 {} 会话没有可显示的对话内容",
-            handoff_tool_label(source_tool)
-        ));
-    }
-    Ok(ConversationTranscriptPreview {
-        source_tool: source.tool,
-        source_id: source.id,
-        source_title: source.title,
-        source_at_ms: source.at_ms,
-        messages,
-        truncated,
-    })
 }
 
 pub fn preview_session_handoff_with_home(
@@ -4323,15 +4051,6 @@ pub fn preview_session_handoff(
     preview_session_handoff_with_home(project_path, source_tool, session_id, &home)
 }
 
-pub fn preview_conversation_transcript(
-    project_path: &str,
-    source_tool: &str,
-    session_id: &str,
-) -> Result<ConversationTranscriptPreview, String> {
-    let home = dirs::home_dir().ok_or_else(|| "找不到用户主目录".to_string())?;
-    preview_conversation_transcript_with_home(project_path, source_tool, session_id, &home)
-}
-
 pub fn delete_project_session(
     project_path: &str,
     tool: &str,
@@ -4344,41 +4063,6 @@ pub fn delete_project_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn codex_generated_image_history_is_bounded_deduplicated_and_never_reads_saved_path() {
-        use base64::Engine;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n");
-        let item = serde_json::json!({ "id":"image-history-1", "type":"Extension", "kind":"image_gen.generation",
-            "status":"completed", "result":encoded, "savedPath":"/private/not-read.png", "revisedPrompt":"private prompt" });
-        let event =
-            serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","item":item}});
-        let response = serde_json::json!({"type":"response_item","payload":item});
-        let records = format!("{event}\n{response}\n");
-        let messages = jsonl_transcript_candidates(&records, "codex");
-        assert_eq!(
-            messages.len(),
-            1,
-            "legacy and response history must not duplicate one image"
-        );
-        assert_eq!(messages[0].role, "assistant");
-        assert_eq!(messages[0].text, "");
-        assert_eq!(messages[0].attachments.len(), 1);
-        assert!(messages[0].attachments[0]
-            .data_url
-            .starts_with("data:image/png;base64,"));
-        let output = serde_json::to_string(&messages).unwrap();
-        assert!(!output.contains("not-read.png") && !output.contains("private prompt"));
-        assert!(jsonl_transcript_candidates(&records, "grok").is_empty());
-        let mut wrong_kind = response.clone();
-        wrong_kind["payload"]["kind"] = serde_json::json!("other.extension");
-        assert!(jsonl_transcript_candidates(&wrong_kind.to_string(), "codex").is_empty());
-        let mut remaining = 0;
-        assert!(transcript_message_from_value("codex", &event, &mut remaining, &mut 0).is_none());
-        let mut bad_payload = event;
-        bad_payload["payload"]["item"]["result"] = serde_json::json!("not base64");
-        assert!(jsonl_transcript_candidates(&bad_payload.to_string(), "codex").is_empty());
-    }
     use std::fs;
 
     /// 人工核对：本机真实项目的历史列表里，各家会话的体积与档位是不是按预期算出来的。
@@ -4963,16 +4647,10 @@ mod tests {
         assert_eq!(kilo.sessions[0].tool, "kilo");
         let preview = preview_project_session_with_home(cwd, "kilo", "ses_kilo", &home).unwrap();
         assert_eq!(preview.title, "Kilo 对话");
-        let transcript =
-            preview_conversation_transcript_with_home(cwd, "kilo", "ses_kilo", &home).unwrap();
-        assert_eq!(transcript.source_tool, "kilo");
-        assert_eq!(transcript.messages.len(), 2);
-        assert_eq!(transcript.messages[0].text, "检查登录实现");
         let handoff = preview_session_handoff_with_home(cwd, "kilo", "ses_kilo", &home).unwrap();
         assert_eq!(handoff.messages.last().unwrap().text, "还需要补失败回滚");
         for id in ["ses_other", "ses_child", "../ses_kilo"] {
             assert!(preview_project_session_with_home(cwd, "kilo", id, &home).is_err());
-            assert!(preview_conversation_transcript_with_home(cwd, "kilo", id, &home).is_err());
             assert!(preview_session_handoff_with_home(cwd, "kilo", id, &home).is_err());
             assert!(delete_project_session_with_home(cwd, "kilo", id, &home).is_err());
         }
@@ -5024,141 +4702,6 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, "assistant");
         assert_eq!(messages[0].text, "还需要补失败回滚");
-    }
-
-    #[test]
-    fn sqlite_transcript_restores_opencode_file_part_images() {
-        let root = tempfile::tempdir().unwrap();
-        let db = root.path().join("history.db");
-        let cwd = "/Users/lucky/git/sqlite-images";
-        let session_id = "sqlite-images-main";
-        let connection = rusqlite::Connection::open(&db).unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE session (
-                    id TEXT PRIMARY KEY,
-                    parent_id TEXT,
-                    directory TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    time_updated INTEGER NOT NULL
-                 );
-                 CREATE TABLE message (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    data TEXT NOT NULL
-                 );
-                 CREATE TABLE part (
-                    id TEXT PRIMARY KEY,
-                    message_id TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    data TEXT NOT NULL
-                 );",
-            )
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO session (id, parent_id, directory, title, time_updated)
-                 VALUES (?1, NULL, ?2, '图片会话', 300)",
-                rusqlite::params![session_id, cwd],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO message (id, session_id, data)
-                 VALUES ('msg-user', ?1, '{\"role\":\"user\"}'),
-                        ('msg-image-only', ?1, '{\"role\":\"user\"}'),
-                        ('msg-partial', ?1, '{\"role\":\"user\"}'),
-                        ('msg-assistant', ?1, '{\"role\":\"assistant\"}')",
-                rusqlite::params![session_id],
-            )
-            .unwrap();
-        // 抓自本机真实 OpenCode 会话的 part 形状：粘贴图片是 type=file 的
-        // data URL，正文里留的是 [Image N] 占位（不是 [Image #N]）。
-        let file_part = serde_json::json!({
-            "type": "file",
-            "mime": "image/png",
-            "filename": "clipboard",
-            "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
-        })
-        .to_string();
-        let skipped_file = serde_json::json!({
-            "type": "file",
-            "mime": "application/pdf",
-            "filename": "doc.pdf",
-            "url": "data:application/pdf;base64,JVBERi0="
-        })
-        .to_string();
-        connection
-            .execute(
-                "INSERT INTO part (id, message_id, session_id, data)
-                 VALUES ('p1', 'msg-user', ?1, '{\"type\":\"text\",\"text\":\"[Image 1] 修复下这个问题\"}'),
-                        ('p2', 'msg-user', ?1, ?2),
-                        ('p3', 'msg-image-only', ?1, ?2),
-                        ('p5', 'msg-partial', ?1, '{\"type\":\"text\",\"text\":\"[Image 1] [Image 2] 部分图片\"}'),
-                        ('p6', 'msg-partial', ?1, ?3),
-                        ('p7', 'msg-partial', ?1, ?2),
-                        ('p4', 'msg-assistant', ?1, '{\"type\":\"text\",\"text\":\"修好了\"}')",
-                rusqlite::params![session_id, file_part, skipped_file],
-            )
-            .unwrap();
-
-        let (messages, truncated) =
-            sqlite_transcript_candidates_bounded(&db, cwd, session_id, 100).unwrap();
-
-        assert!(!truncated);
-        assert_eq!(messages.len(), 4);
-        assert_eq!(messages[0].role, "user");
-        assert_eq!(
-            messages[0].text, "修复下这个问题",
-            "有图时去掉 [Image N] 占位"
-        );
-        assert_eq!(messages[0].attachments.len(), 1);
-        assert_eq!(messages[0].attachments[0].mime_type, "image/png");
-        assert!(messages[0].attachments[0]
-            .data_url
-            .starts_with("data:image/png;base64,"));
-        assert_eq!(messages[1].text, "", "只有图片的消息也必须保留");
-        assert_eq!(messages[1].attachments.len(), 1);
-        assert_eq!(
-            messages[2].text, "[Image 1] 部分图片",
-            "跳过的 file part 保留自己的占位；只删真正恢复成图片的那张"
-        );
-        assert_eq!(messages[2].attachments.len(), 1);
-        assert_eq!(messages[3].text, "修好了");
-    }
-
-    #[test]
-    fn jsonl_transcript_removes_placeholders_by_image_slot() {
-        // JSONL 路径与 SQLite 路径同一套编号语义：第一张图坏掉（跳过）时，
-        // 第二张图的占位号仍是 2，只删 [Image #2]，不能顺手把 [Image #1] 删掉。
-        let value = serde_json::json!({
-            "type": "user",
-            "isSidechain": false,
-            "message": {
-                "role": "user",
-                "content": [
-                    { "type": "text", "text": "两张图 [Image #1] [Image #2] 看看" },
-                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "!!!" } },
-                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUg==" } }
-                ]
-            }
-        });
-        let mut remaining = TRANSCRIPT_INLINE_IMAGE_LIMIT;
-        let mut count = 0usize;
-        let message =
-            transcript_message_from_value("claude", &value, &mut remaining, &mut count).unwrap();
-        assert_eq!(message.attachments.len(), 1);
-        assert!(
-            message.text.contains("[Image #1]"),
-            "跳过的图片占位要保留：{}",
-            message.text
-        );
-        assert!(
-            !message.text.contains("[Image #2]"),
-            "恢复的图片要按原始序号删占位：{}",
-            message.text
-        );
-        assert_eq!(count, 1);
     }
 
     #[test]
@@ -6117,83 +5660,6 @@ mod tests {
     }
 
     #[test]
-    fn conversation_transcript_is_not_limited_like_handoff() {
-        let (_root, home) = temp_home();
-        let cwd = "/Users/lucky/git/long-conversation";
-        let session_id = "33333333-3333-3333-3333-333333333333";
-        let directory = home
-            .join(".claude/projects")
-            .join(encode_claude_project_dir(cwd));
-        fs::create_dir_all(&directory).unwrap();
-        let mut lines = Vec::new();
-        for index in 0..30 {
-            lines.push(
-                serde_json::json!({"type":"user","cwd":cwd,"message":{"role":"user","content":format!("问题 {index}")}})
-                    .to_string(),
-            );
-            lines.push(
-                serde_json::json!({"type":"assistant","cwd":cwd,"message":{"role":"assistant","content":format!("回答 {index}")}})
-                    .to_string(),
-            );
-        }
-        fs::write(
-            directory.join(format!("{session_id}.jsonl")),
-            format!("{}\n", lines.join("\n")),
-        )
-        .unwrap();
-
-        let transcript =
-            preview_conversation_transcript_with_home(cwd, "claude", session_id, &home).unwrap();
-        let handoff = preview_session_handoff_with_home(cwd, "claude", session_id, &home).unwrap();
-        assert_eq!(transcript.messages.len(), 60);
-        assert_eq!(transcript.messages.first().unwrap().text, "问题 0");
-        assert_eq!(transcript.messages.last().unwrap().text, "回答 29");
-        assert!(!transcript.truncated);
-        assert_eq!(handoff.messages.len(), HANDOFF_MESSAGE_LIMIT);
-        assert!(handoff.truncated);
-    }
-
-    #[test]
-    fn grok_conversation_transcript_restores_inline_user_image() {
-        let (_root, home) = temp_home();
-        let cwd = "/Users/lucky/git/grok-image";
-        let session_id = "grok-image-main";
-        let directory = home
-            .join(".grok/sessions")
-            .join(encode_grok_cwd(cwd))
-            .join(session_id);
-        fs::create_dir_all(&directory).unwrap();
-        fs::write(
-            directory.join("summary.json"),
-            r#"{"generated_title":"设置截图","last_active_at":"2026-08-25T10:00:00Z"}"#,
-        )
-        .unwrap();
-        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
-        fs::write(
-            directory.join("chat_history.jsonl"),
-            format!(
-                "{}\n{}\n",
-                serde_json::json!({"type":"user","content":[
-                    {"type":"text","text":"<user_query>[Image #1] 是这个 setting 页面吗</user_query>"},
-                    {"type":"image","url":png}
-                ]}),
-                serde_json::json!({"type":"assistant","content":"是这个页面。"}),
-            ),
-        )
-        .unwrap();
-
-        let transcript =
-            preview_conversation_transcript_with_home(cwd, "grok", session_id, &home).unwrap();
-        assert_eq!(transcript.messages.len(), 2);
-        assert_eq!(transcript.messages[0].text, "是这个 setting 页面吗");
-        assert_eq!(transcript.messages[0].attachments.len(), 1);
-        assert_eq!(transcript.messages[0].attachments[0].mime_type, "image/png");
-        assert!(transcript.messages[0].attachments[0]
-            .data_url
-            .starts_with("data:image/png;base64,"));
-    }
-
-    #[test]
     fn handoff_rejects_oversized_grok_json_before_parsing() {
         let (_root, home) = temp_home();
         let cwd = "/Users/lucky/git/bounded-handoff";
@@ -6367,84 +5833,7 @@ mod tests {
                     && !message.text.contains("合成消息")
                     && !message.text.contains("工具内容")
             }));
-
-            let transcript =
-                preview_conversation_transcript_with_home(cwd, tool, id, &home).unwrap();
-            assert_eq!(transcript.source_tool, tool);
-            assert!(transcript
-                .messages
-                .iter()
-                .any(|message| message.text.contains(first)));
-            assert!(transcript
-                .messages
-                .iter()
-                .any(|message| message.text.contains(last)));
-            assert!(transcript.messages.iter().all(|message| {
-                !message.text.contains("内部规则")
-                    && !message.text.contains("合成消息")
-                    && !message.text.contains("工具内容")
-            }));
         }
-    }
-
-    #[test]
-    fn codex_conversation_transcript_restores_inline_user_image() {
-        let (_root, home) = temp_home();
-        let cwd = "/Users/lucky/git/codex-image";
-        let session_id = "codex-image-main";
-        let directory = home.join(".codex/sessions/2026/08/25");
-        fs::create_dir_all(&directory).unwrap();
-        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
-        fs::write(
-            directory.join("rollout-codex-image.jsonl"),
-            format!(
-                "{}\n{}\n{}\n",
-                serde_json::json!({"type":"session_meta","payload":{"session_id":session_id,"cwd":cwd,"timestamp":"2026-08-25T10:00:00Z","thread_source":"user"}}),
-                serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
-                    {"type":"input_text","text":"[Image #1] 这是设置页面吗"},
-                    {"type":"input_image","image_url":png}
-                ]}}),
-                serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"是这个页面。"}]}}),
-            ),
-        )
-        .unwrap();
-
-        let transcript =
-            preview_conversation_transcript_with_home(cwd, "codex", session_id, &home).unwrap();
-        assert_eq!(transcript.messages.len(), 2);
-        assert_eq!(transcript.messages[0].text, "这是设置页面吗");
-        assert_eq!(transcript.messages[0].attachments.len(), 1);
-        assert_eq!(transcript.messages[0].attachments[0].mime_type, "image/png");
-        assert!(transcript.messages[0].attachments[0]
-            .data_url
-            .starts_with("data:image/png;base64,"));
-    }
-
-    #[test]
-    fn codex_compaction_record_does_not_hide_earlier_visible_messages() {
-        use std::io::Write;
-        let (_root, home) = temp_home();
-        let cwd = "/Users/lucky/git/compaction-history";
-        let directory = home.join(".codex/sessions/2026/09/07");
-        fs::create_dir_all(&directory).unwrap();
-        let mut file = fs::File::create(directory.join("rollout-compaction.jsonl")).unwrap();
-        writeln!(file, "{}", serde_json::json!({"type":"session_meta","payload":{"session_id":"compaction-history","cwd":cwd,"timestamp":"2026-09-07T07:00:00Z","thread_source":"user"}})).unwrap();
-        writeln!(file, "{}", serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"最早的原始消息"}]}})).unwrap();
-        file.write_all(b"{\"type\":\"compacted\",\"payload\":{\"message\":\"")
-            .unwrap();
-        let padding = vec![b'x'; 1024 * 1024];
-        for _ in 0..32 {
-            file.write_all(&padding).unwrap();
-        }
-        file.write_all(b"\"}}\n").unwrap();
-        writeln!(file, "{}", serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"最近的回复"}]}})).unwrap();
-        drop(file);
-        let transcript =
-            preview_conversation_transcript_with_home(cwd, "codex", "compaction-history", &home)
-                .unwrap();
-        assert_eq!(transcript.messages.len(), 2);
-        assert_eq!(transcript.messages[0].text, "最早的原始消息");
-        assert_eq!(transcript.messages[1].text, "最近的回复");
     }
 
     #[test]
@@ -6549,5 +5938,293 @@ mod tests {
             .unwrap();
         assert_eq!(messages, 0, "开启外键约束后消息要跟着会话级联删除");
         assert_eq!(parts, 0, "部件也要跟着级联删除，不能留孤儿");
+    }
+
+    fn create_opencode_v2_db(db: &Path) -> rusqlite::Connection {
+        let connection = rusqlite::Connection::open(db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE session (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    slug TEXT NOT NULL,
+                    directory TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL
+                );
+                CREATE TABLE session_v2 (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    slug TEXT NOT NULL,
+                    directory TEXT NOT NULL,
+                    title TEXT,
+                    version TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL,
+                    time_archived INTEGER
+                );
+                CREATE TABLE session_message (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE,
+                    type TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL
+                );
+                CREATE TABLE session_part (
+                    message_id TEXT NOT NULL REFERENCES session_message(id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL,
+                    type TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL,
+                    PRIMARY KEY (message_id, ordinal)
+                );",
+            )
+            .unwrap();
+        connection
+    }
+
+    #[test]
+    fn lists_opencode_v2_sessions_and_computes_budget_without_snapshot_bloat() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/live-screen";
+        let db_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("opencode.db");
+        let connection = create_opencode_v2_db(&db);
+
+        // 旧表 session 里没有新会话，验证必须读 session_v2 而不是停在旧表。
+        connection
+            .execute(
+                "INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+                 VALUES ('ses_legacy_only', 'p1', NULL, 's', '/tmp/other', '旧表记录', '1', 1, 100)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_archived)
+                 VALUES ('ses_v2_new', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '项目目录迁移源头辨认', '2', 10, 500, NULL),
+                        ('ses_v2_untitled', 'p1', NULL, 's2', '/Users/lucky/git/live-screen', NULL, '2', 10, 400, NULL),
+                        ('ses_v2_migrated', 'p1', NULL, 's3', '/Users/lucky/git/live-screen', '旧会话迁移', '2', 10, 300, NULL),
+                        ('ses_v2_child', 'p1', 'ses_v2_new', 's4', '/Users/lucky/git/live-screen', '子代理', '2', 10, 600, NULL),
+                        ('ses_v2_archived', 'p1', NULL, 's5', '/Users/lucky/git/live-screen', '已归档', '2', 10, 700, 701),
+                        ('ses_v2_other', 'p2', NULL, 's6', '/tmp/other', '其他项目', '2', 10, 800, NULL)",
+                [],
+            )
+            .unwrap();
+
+        // 模拟真实 v2 assistant 行携带超大 git snapshot.files 元数据（约 1.5MB），不应把正常会话误判成超窗。
+        let huge_snapshot = serde_json::json!({
+            "agent": "build",
+            "content": [],
+            "snapshot": {
+                "start": "abc",
+                "end": "def",
+                "files": vec!["apps/web/.pnpm-store/v10/files/00/abcdef0123456789abcdef0123456789"; 24_000]
+            }
+        })
+        .to_string();
+        connection
+            .execute(
+                "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                 VALUES ('m_user', 'ses_v2_new', 'user', 1, 10, 10, ?1),
+                        ('m_asst', 'ses_v2_new', 'assistant', 2, 11, 11, ?2),
+                        ('m_mig', 'ses_v2_migrated', 'assistant', 1, 10, 10, ?3)",
+                rusqlite::params![
+                    serde_json::json!({"text": "你看下目录", "files": []}).to_string(),
+                    huge_snapshot,
+                    serde_json::json!({"content": [{"type": "text", "text": "旧版迁移内容"}]}).to_string(),
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+                 VALUES ('m_asst', 'ses_v2_new', 0, 'text', 12, 12, ?1)",
+                rusqlite::params![
+                    serde_json::json!({"type": "text", "text": "已核对目录结构"}).to_string(),
+                ],
+            )
+            .unwrap();
+        drop(connection);
+
+        let history = list_project_history_with_home(cwd, &home);
+        let opencode = history
+            .groups
+            .iter()
+            .find(|group| group.tool == "opencode")
+            .expect("应当列出 OpenCode v2 会话");
+        let ids: Vec<_> = opencode.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["ses_v2_new", "ses_v2_untitled", "ses_v2_migrated"]
+        );
+        assert_eq!(opencode.sessions[0].title, "项目目录迁移源头辨认");
+        assert_eq!(
+            opencode.sessions[0].budget.band,
+            crate::session_budget::BAND_OK
+        );
+        assert!(
+            !opencode.sessions[0].budget.blocks,
+            "git snapshot 元数据不能把正常 v2 会话误判为超窗拦截"
+        );
+        assert!(opencode.sessions[0].budget.size_bytes > 0);
+        assert!(opencode.sessions[0].budget.size_bytes < 10_000);
+        assert_eq!(opencode.sessions[1].title, "未命名会话");
+        assert!(
+            opencode.sessions[2].budget.size_bytes > 0,
+            "从 v1 迁移过来的 assistant content 数组应当计入体积"
+        );
+    }
+
+    #[test]
+    fn opencode_v2_preview_transcript_handoff_and_inline_image() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/live-screen";
+        let db_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("opencode.db");
+        let connection = create_opencode_v2_db(&db);
+        // 最小合法 1x1 PNG 的纯 base64（OpenCode v2 user files[].data 格式）
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+        connection
+            .execute(
+                "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_archived)
+                 VALUES ('ses_v2_chat', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '排查迁移问题', '2', 10, 500, NULL)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                 VALUES ('m1', 'ses_v2_chat', 'user', 1, 10, 10, ?1),
+                        ('m2', 'ses_v2_chat', 'synthetic', 2, 11, 11, ?2),
+                        ('m3', 'ses_v2_chat', 'assistant', 3, 12, 12, ?3),
+                        ('m4', 'ses_v2_chat', 'idle', 4, 13, 13, ?4),
+                        ('m5', 'ses_v2_chat', 'assistant', 5, 14, 14, ?5)",
+                rusqlite::params![
+                    serde_json::json!({
+                        "text": "[Image 1] 帮我看下这张截图",
+                        "files": [{
+                            "mime": "image/png",
+                            "data": png_b64,
+                            "name": "clipboard",
+                            "source": {"type": "inline"}
+                        }]
+                    })
+                    .to_string(),
+                    serde_json::json!({"text": "Instructions from CLAUDE.md"}).to_string(),
+                    serde_json::json!({"agent": "build", "content": []}).to_string(),
+                    serde_json::json!({"outcome": "succeeded"}).to_string(),
+                    serde_json::json!({
+                        "agent": "build",
+                        "content": [
+                            {"type": "reasoning", "text": "内部思考"},
+                            {"type": "text", "text": "旧版迁移回复"}
+                        ]
+                    })
+                    .to_string(),
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+                 VALUES ('m3', 'ses_v2_chat', 0, 'reasoning', 12, 12, ?1),
+                        ('m3', 'ses_v2_chat', 1, 'tool', 12, 12, ?2),
+                        ('m3', 'ses_v2_chat', 2, 'text', 12, 12, ?3)",
+                rusqlite::params![
+                    serde_json::json!({"type": "reasoning", "text": "思考过程"}).to_string(),
+                    serde_json::json!({"type": "tool", "name": "read"}).to_string(),
+                    serde_json::json!({"type": "text", "text": "原生 v2 回复"}).to_string(),
+                ],
+            )
+            .unwrap();
+        drop(connection);
+
+        let preview =
+            preview_project_session_with_home(cwd, "opencode", "ses_v2_chat", &home).unwrap();
+        assert_eq!(preview.title, "排查迁移问题");
+
+        let handoff =
+            preview_session_handoff_with_home(cwd, "opencode", "ses_v2_chat", &home).unwrap();
+        assert_eq!(handoff.messages.len(), 3);
+        assert_eq!(handoff.messages[0].text, "[Image 1] 帮我看下这张截图");
+        assert_eq!(handoff.messages[1].text, "原生 v2 回复");
+        assert_eq!(handoff.messages[2].text, "旧版迁移回复");
+    }
+
+    #[test]
+    fn delete_opencode_v2_session_cascades_and_cleans_legacy_copy() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/live-screen";
+        let db_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("opencode.db");
+        let connection = create_opencode_v2_db(&db);
+        connection
+            .execute_batch(
+                "INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+                 VALUES ('ses_v2_del', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '迁移会话', '1', 1, 200),
+                        ('ses_v2_other', 'p2', NULL, 's2', '/tmp/other', '其他项目', '1', 1, 200);
+                 INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_archived)
+                 VALUES ('ses_v2_del', 'p1', NULL, 's1', '/Users/lucky/git/live-screen', '迁移会话', '2', 1, 300, NULL),
+                        ('ses_v2_other', 'p2', NULL, 's2', '/tmp/other', '其他项目', '2', 1, 300, NULL);
+                 INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                 VALUES ('m1', 'ses_v2_del', 'user', 1, 1, 1, '{\"text\":\"hi\"}');
+                 INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+                 VALUES ('m1', 'ses_v2_del', 0, 'text', 1, 1, '{\"type\":\"text\",\"text\":\"hi\"}');",
+            )
+            .unwrap();
+        drop(connection);
+
+        assert!(delete_project_session_with_home(cwd, "opencode", "ses_v2_other", &home).is_err());
+        delete_project_session_with_home(cwd, "opencode", "ses_v2_del", &home).unwrap();
+
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        let v2_left: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_del'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let legacy_left: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM session WHERE id = 'ses_v2_del'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let msgs_left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM session_message", [], |row| row.get(0))
+            .unwrap();
+        let parts_left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM session_part", [], |row| row.get(0))
+            .unwrap();
+        let other_left: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_other'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(v2_left, 0);
+        assert_eq!(
+            legacy_left, 0,
+            "迁移前留在旧 session 表的同 ID 副本也应一并清理"
+        );
+        assert_eq!(msgs_left, 0, "v2 消息表应级联删除");
+        assert_eq!(parts_left, 0, "v2 部件表应级联删除");
+        assert_eq!(other_left, 1, "其他项目会话不得被删");
     }
 }
