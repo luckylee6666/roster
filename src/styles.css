@@ -1022,7 +1022,7 @@ body {
 /* 卡片色标右键：选这一档的启动方式（默认 / 完全访问）。 */
 .cli-launch-menu {
   position: fixed;
-  z-index: 1600;
+  z-index: 1750;
   min-width: 200px;
   padding: 4px;
   background: var(--bg-0);
