@@ -10,21 +10,6 @@
         document.documentElement.dataset.uiScale =
           savedUiScale === 'standard' || savedUiScale === 'large' ? savedUiScale : 'large';
       } catch (e) {}
-      try {
-        var savedTheme = localStorage.getItem('roster-theme');
-        if (savedTheme === 'light' || savedTheme === 'dark') {
-          document.documentElement.dataset.theme = savedTheme;
-        }
-      } catch (e) {}
-      try {
-        var savedAppShell = JSON.parse(localStorage.getItem('roster-app-view-v1') || 'null');
-        document.documentElement.dataset.appView =
-          savedAppShell && savedAppShell.version === 1 && savedAppShell.appView === 'developer'
-            ? 'developer'
-            : 'conversation';
-      } catch (e) {
-        document.documentElement.dataset.appView = 'conversation';
-      }
     </script>
     <link rel="stylesheet" href="vendor/xterm.css" />
     <link rel="stylesheet" href="vendor/highlight-atom-one-dark.css" />
@@ -32,199 +17,12 @@
     <link rel="stylesheet" href="terminal-switcher.css" />
   </head>
   <body>
-    <section class="conversation-shell" id="conversation-surface" aria-label="对话工作台">
-      <aside class="conversation-sidebar">
-        <div class="conversation-brand">
-          <img src="assets/logo.png" width="34" height="34" alt="" />
-          <div><strong>Roster</strong><span>AI 项目助手</span></div>
-        </div>
-        <label class="conversation-search" for="conversation-project-search">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
-          <input id="conversation-project-search" type="search" placeholder="搜索项目" autocomplete="off" />
-        </label>
-        <div class="conversation-side-section conversation-project-section">
-          <div class="conversation-side-title">
-            <span>项目</span>
-            <button class="conversation-add-project" id="conversation-add-project" type="button" title="新建项目" aria-label="新建项目">＋</button>
-          </div>
-          <div class="conversation-project-list" id="conversation-project-list"></div>
-        </div>
-        <div class="conversation-sidebar-foot">
-          <button class="conversation-theme-switch" id="conversation-theme-switch" type="button">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>
-            <span>外观</span>
-            <span class="conversation-theme-label">跟随系统</span>
-          </button>
-          <button class="conversation-theme-switch conversation-remote-entry" id="conversation-remote-entry" type="button" data-live="false" title="用手机遥控这台电脑上的对话">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
-            <span>手机远程</span>
-            <span class="conversation-theme-label conversation-remote-state" id="conversation-remote-state">未开启</span>
-          </button>
-          <button class="conversation-mode-switch" type="button" data-app-view-target="developer" aria-pressed="false">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
-            <span><strong>开发模式</strong><small>终端、文件和 Git</small></span>
-          </button>
-        </div>
-      </aside>
-
-      <main class="conversation-main">
-        <header class="conversation-header">
-          <div class="conversation-project-heading">
-            <span class="conversation-project-kicker">当前项目</span>
-            <h1 id="conversation-project-name">选择一个项目</h1>
-            <p id="conversation-project-path">先在开发模式中添加项目</p>
-          </div>
-          <div class="conversation-header-side">
-            <button class="conversation-assistant-badge" id="conversation-assistant-badge" type="button" disabled>
-              <span class="conversation-provider" id="conversation-provider-state" data-state="loading" title="正在检查本机 CLI">
-                <i aria-hidden="true"></i>
-                <span class="visually-hidden">正在检查本机 CLI</span>
-              </span>
-              <strong id="conversation-assistant-name">选择助手</strong>
-            </button>
-            <button id="conversation-open-terminal" class="conversation-compact-action" type="button" title="切到开发模式并在终端里打开或续接当前会话" hidden>终端继续</button>
-            <button id="conversation-handoff" class="conversation-compact-action" type="button" title="让另一位助手接手这段对话" hidden>交接</button>
-            <span class="conversation-run-status" id="conversation-status" data-status="idle" aria-live="polite">等待你的消息</span>
-          </div>
-        </header>
-
-        <div class="conversation-scroll">
-          <div class="conversation-search-bar" id="conversation-search-bar" hidden role="search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
-            <input id="conversation-search-input" type="search" placeholder="在这段对话里找…" autocomplete="off" aria-label="在当前对话中搜索" />
-            <span id="conversation-search-count" class="conversation-search-count" aria-live="polite"></span>
-            <button id="conversation-search-prev" class="conversation-search-step" type="button" title="上一处（Shift + Enter）" aria-label="上一处">↑</button>
-            <button id="conversation-search-next" class="conversation-search-step" type="button" title="下一处（Enter）" aria-label="下一处">↓</button>
-            <button id="conversation-search-close" class="conversation-search-step" type="button" title="关闭（Esc）" aria-label="关闭搜索">×</button>
-          </div>
-          <div class="conversation-empty" id="conversation-empty"></div>
-          <div class="conversation-messages" id="conversation-messages"></div>
-        </div>
-
-        <div class="conversation-compose-wrap">
-          <button class="conversation-scroll-bottom" id="conversation-scroll-bottom" type="button" hidden aria-label="回到最新消息" title="回到最新消息">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
-          </button>
-          <div class="conversation-starter-list" id="conversation-starter-list"></div>
-          <div class="conversation-slash-menu" id="conversation-slash-menu" hidden role="listbox" aria-label="斜杠命令"></div>
-          <div class="conversation-slash-menu conversation-mention-menu" id="conversation-mention-menu" hidden role="listbox" aria-label="项目文件"></div>
-          <div class="conversation-handoff-note" id="conversation-handoff-note" hidden role="status"></div>
-          <div class="conversation-approval" id="conversation-approval" hidden role="alertdialog"
-               aria-live="assertive" aria-labelledby="conversation-approval-reason">
-            <div class="conversation-approval-head">
-              <span class="conversation-approval-badge" id="conversation-approval-badge">需要你批准</span>
-              <p class="conversation-approval-reason" id="conversation-approval-reason"></p>
-            </div>
-            <pre class="conversation-approval-command" id="conversation-approval-command" hidden></pre>
-            <div class="conversation-approval-actions">
-              <button type="button" class="conversation-approval-deny" id="conversation-approval-deny">拒绝</button>
-              <button type="button" class="conversation-approval-allow" id="conversation-approval-allow">允许一次</button>
-            </div>
-          </div>
-          <div class="conversation-composer-box">
-            <div class="conversation-queue-bar" id="conversation-queue-bar" hidden aria-live="polite"></div>
-            <div class="conversation-review-notes" id="conversation-review-notes" hidden aria-label="代码审阅批注"></div>
-            <div class="conversation-attachments" id="conversation-attachments" hidden aria-label="待发送图片"></div>
-            <textarea id="conversation-composer" rows="1" maxlength="65536" data-max-utf8-bytes="65536"
-                      placeholder="描述你想完成的事情…" aria-label="给 AI 助手的消息"
-                      aria-describedby="conversation-composer-hint conversation-safety-note"
-                      data-app-view-focus></textarea>
-            <div class="conversation-composer-foot">
-              <div class="conversation-compose-more" id="conversation-compose-more">
-                <button id="conversation-more-toggle" class="conversation-compact-action conversation-attach-image" type="button" title="添加与更多" aria-label="添加与更多" aria-expanded="false" aria-controls="conversation-more-menu">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-                </button>
-                <div id="conversation-more-menu" class="conversation-more-menu" hidden role="group" aria-label="更多操作">
-                  <button id="conversation-attach-image" type="button" disabled>添加图片</button>
-                  <button id="conversation-manage-snippets" type="button">管理常用指令…</button>
-                </div>
-              </div>
-              <label id="conversation-snippet-picker" class="conversation-snippet-picker" for="conversation-snippet-select" title="把常用指令放入输入框，不会自动发送" hidden>
-                <select id="conversation-snippet-select" aria-label="选择常用指令" disabled>
-                  <option value="">常用指令</option>
-                </select>
-              </label>
-              
-              <span id="conversation-composer-hint">正在检查本机 CLI</span>
-              <div class="conversation-tuning">
-              <button class="conversation-tuning-toggle" id="conversation-tuning-toggle" type="button" aria-haspopup="true" aria-expanded="false" disabled>
-              <span id="conversation-tuning-summary">默认</span>
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-              </button>
-              <div class="conversation-tuning-panel" id="conversation-tuning-panel" hidden role="menu"></div>
-              </div>
-              <button class="conversation-stop" id="conversation-stop" type="button" hidden>停止</button>
-              <button class="conversation-send" id="conversation-send" type="button" aria-label="发送消息" disabled>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 19V5M6.5 10.5L12 5l5.5 5.5"/></svg>
-              </button>
-            </div>
-          </div>
-          <p class="conversation-safety-note" id="conversation-safety-note">模式用的是所选 CLI 自己的档位，由该 CLI 执行。</p>
-        </div>
-      </main>
-
-      <aside class="conversation-rail">
-        <section class="conversation-rail-section conversation-context-section">
-          <div class="conversation-rail-title">
-            <h2>项目现场</h2>
-            <span class="conversation-rail-actions">
-              <button id="conversation-open-folder" class="conversation-rail-action" type="button" title="在访达或文件管理器中打开" aria-label="打开项目文件夹" disabled>
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.75 5.5h5l1.5 1.75h8v7.25a1.75 1.75 0 0 1-1.75 1.75h-11a1.75 1.75 0 0 1-1.75-1.75z"/><path d="M2.75 7.25v-2A1.5 1.5 0 0 1 4.25 3.75h3l1.5 1.75"/></svg>
-              </button>
-              <button id="conversation-refresh-project" class="conversation-rail-action" type="button" title="刷新项目现场" aria-label="刷新项目现场" disabled>
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M16.25 6.75V3.5l-1.7 1.7A6.25 6.25 0 1 0 16 12.75"/><path d="M16.25 3.5H13"/></svg>
-              </button>
-            </span>
-          </div>
-          <div id="conversation-project-context" class="conversation-project-context" data-state="empty" aria-live="polite">
-            <p class="conversation-rail-empty">选择项目后，这里会显示分支、改动和最近提交</p>
-          </div>
-        </section>
-        <section class="conversation-rail-section">
-          <div class="conversation-memory-indicator"><span>项目记忆</span><span id="conversation-memory-status">自动</span></div>
-        </section>
-        <section class="conversation-rail-section conversation-history-section">
-          <div class="conversation-rail-title">
-            <h2>最近对话</h2>
-            <button class="conversation-new-chat" id="conversation-export" type="button" hidden title="把当前对话导出成 Markdown">导出</button>
-            <button class="conversation-new-chat" id="conversation-new-chat" type="button" hidden title="在当前项目开始新对话">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-              <span>新对话</span>
-            </button>
-          </div>
-          <div class="conversation-history-filter" id="conversation-history-filter" hidden role="group" aria-label="按助手筛选历史"></div>
-          <p class="conversation-history-state" id="conversation-history-state" aria-live="polite"></p>
-          <div class="conversation-history-list" id="conversation-history-list"></div>
-        </section>
-        <section class="conversation-rail-section conversation-changes-section" hidden>
-          <div class="conversation-rail-title">
-            <h2>本轮改动</h2>
-            <span id="conversation-changes-count"></span>
-          </div>
-          <div id="conversation-changes-list" class="conversation-changes-list"></div>
-          <button class="conversation-changes-open" type="button" data-app-view-target="developer">在开发模式查看文件</button>
-        </section>
-        <section class="conversation-rail-section conversation-plan-section" hidden>
-          <div class="conversation-rail-title"><h2>处理步骤</h2><span>实时</span></div>
-          <div id="conversation-plan-list" class="conversation-plan-list"></div>
-        </section>
-        <section class="conversation-rail-section conversation-activity-section" hidden>
-          <div class="conversation-rail-title"><h2>项目动态</h2></div>
-          <div id="conversation-activity-list" class="conversation-activity-list"></div>
-        </section>
-      </aside>
-    </section>
-
     <div class="layout" id="development-surface" aria-label="开发工作台">
       <aside class="sider">
         <div class="sider-logo">
           <img src="assets/logo.png" width="32" height="32" alt="logo" />
           <span>Roster</span>
         </div>
-        <button class="developer-back-to-chat" type="button" data-app-view-target="conversation" aria-pressed="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M7 8h10a3 3 0 013 3v3a3 3 0 01-3 3h-4l-4 3v-3H7a3 3 0 01-3-3v-3a3 3 0 013-3z"/></svg>
-          对话模式
-        </button>
         <nav class="sider-menu">
           <div class="menu-group">
             <div class="menu-label">工作台</div>
@@ -525,10 +323,6 @@
                   title="把当前 CLI 最新会话交给其他 CLI" aria-label="交接会话"
                   aria-controls="session-handoff-overlay" aria-expanded="false" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h11M12 4l3 3-3 3M20 17H9M12 14l-3 3 3 3"/><path d="M4 7v4M20 13v4"/></svg>
-          </button>
-          <button class="term-tool-btn" id="terminal-open-chat-btn" type="button"
-                  title="在对话工作台中打开当前项目会话" aria-label="在对话打开" disabled>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 8h10a3 3 0 013 3v3a3 3 0 01-3 3h-4l-4 3v-3H7a3 3 0 01-3-3v-3a3 3 0 013-3z"/><path d="M9.5 12.5h5"/></svg>
           </button>
           <button class="term-tool-btn" id="terminal-memory-btn" type="button"
                   title="项目共享记忆：查看、编辑和恢复项目资料" aria-label="项目共享记忆" aria-haspopup="dialog" aria-expanded="false">
@@ -970,7 +764,7 @@
           </div>
           <div class="modal-body" tabindex="0" role="region" aria-label="远程连接地址与 PIN">
             <div class="remote-info">
-              <p class="remote-hint">手机与本机连同一 WiFi 或同一 Tailscale 网络，用相机<b>扫码即自动登录</b>。手机上可以选项目、看历史对话、发指令让电脑上的助手执行，也能镜像终端。</p>
+              <p class="remote-hint">手机与本机连同一 WiFi 或同一 Tailscale 网络，用相机<b>扫码即自动登录</b>，在手机上实时镜像查看并操作电脑端已打开的终端。</p>
               <div class="remote-addrs" id="remote-addrs">
                 <div class="remote-loading">获取地址中…</div>
               </div>
@@ -979,87 +773,12 @@
                 <code class="remote-val remote-pin" id="remote-pin">——————</code>
                 <button class="btn btn-default btn-xs" id="remote-copy-pin">复制</button>
               </div>
-              <p class="remote-warn">连上的手机可以让电脑上的助手按所选权限执行任务、操作已打开的终端。PIN 勿外泄，只在可信局域网或 Tailscale 下使用；停止后 PIN 立即作废。</p>
+              <p class="remote-warn">连上的手机可操作电脑端已打开的终端。PIN 勿外泄，只在可信局域网或 Tailscale 下使用；停止后 PIN 立即作废。</p>
             </div>
           </div>
           <div class="modal-footer">
             <button class="btn btn-default" id="remote-stop">停止远程</button>
-            <button class="btn btn-primary" id="remote-ok" title="手机保持连接；可随时从侧栏或顶栏的「手机远程」回来停止">保持连接，收起面板</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 全局图片预览：对话缩略图与消息内图片点击放大，需与确认弹窗同层 -->
-    <div class="image-preview-mask" id="conversation-image-preview" data-app-global-overlay tabindex="-1" hidden>
-      <img id="conversation-image-preview-img" alt="图片预览" />
-    </div>
-
-    <!-- 对话内本地文件只读预览：不切开发模式，关闭后回到原阅读位置 -->
-    <div class="modal-mask" id="conversation-file-preview" data-app-global-overlay>
-      <div class="modal-wrap">
-        <div class="modal conversation-file-preview-modal" role="dialog" aria-modal="true" aria-labelledby="conversation-file-preview-title">
-          <div class="modal-header">
-            <span class="modal-title" id="conversation-file-preview-title">文件预览</span>
-            <button class="modal-x" id="conversation-file-preview-close" type="button" aria-label="关闭文件预览">&times;</button>
-          </div>
-          <div class="conversation-file-preview-meta" id="conversation-file-preview-path"></div>
-          <div class="conversation-file-preview-body" id="conversation-file-preview-body" tabindex="0"></div>
-          <div class="modal-footer">
-            <button class="btn btn-default" id="conversation-file-preview-switch" type="button" hidden>查看完整文件</button>
-            <button class="btn btn-primary" id="conversation-file-preview-ok" type="button">关闭</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 对话模式新建项目：不离开对话工作台即可添加项目和分组 -->
-    <div class="modal-mask" id="conversation-assistant-overlay" data-app-global-overlay>
-      <div class="modal-wrap">
-        <div class="modal modal-sm">
-          <div class="modal-header">
-            <span class="modal-title" id="conversation-assistant-title">选择助手</span>
-            <button class="modal-x" id="conversation-assistant-close">&times;</button>
-          </div>
-          <div class="modal-body">
-            <p class="conversation-assistant-hint" id="conversation-assistant-hint"></p>
-            <div class="conversation-assistant-list" id="conversation-assistant-list"></div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn btn-default" id="conversation-assistant-cancel" type="button">取消</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="modal-mask" id="conversation-create-overlay" data-app-global-overlay>
-      <div class="modal-wrap">
-        <div class="modal">
-          <div class="modal-header">
-            <span class="modal-title">新建项目</span>
-            <button class="modal-x" id="conversation-create-close">&times;</button>
-          </div>
-          <div class="modal-body">
-            <div class="conversation-create-row">
-              <span>项目文件夹</span>
-              <div class="conversation-create-folder-box">
-                <button class="btn btn-default" id="conversation-create-folder" type="button">选择文件夹</button>
-                <small id="conversation-create-folder-path">未选择</small>
-              </div>
-            </div>
-            <label class="conversation-create-row">
-              <span>名称</span>
-              <input id="conversation-create-name" type="text" maxlength="60" placeholder="默认用文件夹名" autocomplete="off" />
-            </label>
-            <label class="conversation-create-row">
-              <span>分组</span>
-              <input id="conversation-create-group" type="text" maxlength="40" list="conversation-create-group-list" placeholder="填写新分组或选择已有分组" autocomplete="off" />
-            </label>
-            <datalist id="conversation-create-group-list"></datalist>
-          </div>
-          <div class="modal-footer">
-            <button class="btn btn-default" id="conversation-create-cancel" type="button">取消</button>
-            <button class="btn btn-primary" id="conversation-create-save" type="button">添加</button>
+            <button class="btn btn-primary" id="remote-ok" title="手机保持连接；可随时从「手机远程」回来停止">保持连接，收起面板</button>
           </div>
         </div>
       </div>

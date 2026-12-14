@@ -17,22 +17,14 @@ mod remote;
 use remote::{PtySession, RemoteHub, SessionMeta};
 mod applog;
 mod cli_detect;
-mod codex_chat;
-mod conversation_chat;
-mod conversation_diff;
-mod conversation_media;
-mod conversation_modes;
-mod conversation_slash;
 mod instance_lock;
 mod native_esc;
 mod orchestra;
-mod project_files;
 mod project_memory;
 mod project_sessions;
 mod proxy_settings;
-mod remote_chat;
+mod safe_file;
 mod session_budget;
-mod session_titles;
 mod shared_memory;
 mod terminal_launch;
 mod video_preview;
@@ -587,79 +579,6 @@ fn rename_group(state: State<Mutex<AppState>>, old: String, new: String) -> Resu
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     opener::open(&path).map_err(|e| e.to_string())
-}
-
-/// 导出当前对话：正文由前端拼好，落盘位置由用户在原生对话框里选。
-#[tauri::command]
-async fn export_conversation_markdown(
-    suggested_name: String,
-    content: String,
-) -> Result<String, String> {
-    const MAX_EXPORT_BYTES: usize = 4 * 1024 * 1024;
-    if content.trim().is_empty() {
-        return Err("这段对话还没有可导出的内容".into());
-    }
-    if content.len() > MAX_EXPORT_BYTES {
-        return Err("对话内容超过 4MB，暂时无法导出".into());
-    }
-    let name = suggested_name
-        .chars()
-        .filter(|ch| {
-            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        })
-        .take(80)
-        .collect::<String>();
-    let name = if name.trim().is_empty() {
-        "对话记录.md".to_string()
-    } else if name.ends_with(".md") {
-        name
-    } else {
-        format!("{name}.md")
-    };
-    let target = tokio::task::spawn_blocking(move || {
-        rfd::FileDialog::new()
-            .set_title("导出对话")
-            .set_file_name(&name)
-            .add_filter("Markdown", &["md"])
-            .save_file()
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "未选择保存位置".to_string())?;
-    tokio::task::spawn_blocking(move || {
-        fs::write(&target, content.as_bytes())
-            .map(|_| target.to_string_lossy().to_string())
-            .map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn pick_attachment_images() -> Result<Vec<String>, String> {
-    tokio::task::spawn_blocking(|| {
-        let files = rfd::FileDialog::new()
-            .set_title("选择要发送的图片")
-            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp"])
-            .pick_files()
-            .unwrap_or_default();
-        files
-            .into_iter()
-            .take(8)
-            .map(|path| path.to_string_lossy().to_string())
-            .collect()
-    })
-    .await
-    .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-async fn read_conversation_attachment_image(
-    path: String,
-) -> Result<conversation_media::ConversationMedia, String> {
-    tokio::task::spawn_blocking(move || conversation_media::read_attachment_image(&path))
-        .await
-        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2008,10 +1927,6 @@ async fn shared_memory_set_enabled(
             }
         }
         shared_memory::set_enabled(&data_dir(), &path, enabled)?;
-        if let Ok(cwd) = fs::canonicalize(&path) {
-            app.state::<conversation_chat::ConversationChatState>()
-                .release_idle(Some(&cwd));
-        }
         Ok(())
     })
     .await
@@ -2129,190 +2044,16 @@ async fn preview_session_handoff(
 }
 
 #[tauri::command]
-async fn preview_conversation_transcript(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    source_tool: String,
-    id: String,
-) -> Result<project_sessions::ConversationTranscriptPreview, String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        project_sessions::preview_conversation_transcript(&path, &source_tool, &id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 模式表由后端给出，界面只负责显示；能不能用仍由启动时的白名单复核。
-#[tauri::command]
-fn conversation_mode_list(provider_id: String) -> Vec<conversation_modes::ConversationMode> {
-    conversation_modes::modes_for(&provider_id).to_vec()
-}
-
-#[tauri::command]
-async fn list_conversation_session_titles() -> Result<session_titles::SessionTitles, String> {
-    tauri::async_runtime::spawn_blocking(session_titles::load)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// 只写 Roster 自己的一层别名，不碰任何 CLI 的历史文件。
-#[tauri::command]
-async fn set_conversation_session_title(
-    tool: String,
-    id: String,
-    title: String,
-) -> Result<session_titles::SessionTitles, String> {
-    tauri::async_runtime::spawn_blocking(move || session_titles::set(&tool, &id, &title))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-/// `@` 引用用的项目文件清单：路径只由后端从已保存项目解析，前端只给项目 ID。
-#[tauri::command]
-async fn conversation_project_files(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    query: String,
-) -> Result<Vec<project_files::ProjectFile>, String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || project_files::list_project_files(&path, &query))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn read_conversation_project_media(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    source: String,
-) -> Result<conversation_media::ConversationMedia, String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        conversation_media::read_project_media(&path, &source)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 对话工作台读取已保存项目内的只读 Git Diff：只接受项目 ID 与项目内相对路径。
-#[tauri::command]
-async fn read_conversation_git_diff(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    path: String,
-) -> Result<conversation_diff::ConversationFileDiff, String> {
-    let root = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        saved_project_path(&state.projects, &project_id)?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        conversation_diff::read_project_git_diff(&root, &path)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 对话正文里的本地文件链接：路径只能落在已保存项目或该项目对应的 Claude
-/// 记忆目录中，并通过已打开目录句柄逐级校验后有界读取。只返回只读预览内容。
-#[tauri::command]
-async fn read_conversation_link_file(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    source: String,
-    base_path: Option<String>,
-) -> Result<conversation_media::ConversationFilePreview, String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        conversation_media::read_link_file(&path, &source, base_path.as_deref())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
 async fn delete_project_session(
-    app: AppHandle,
     path: String,
     tool: String,
     id: String,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(cwd) = std::fs::canonicalize(&path) {
-            app.state::<conversation_chat::ConversationChatState>()
-                .release_idle(Some(&cwd));
-        }
         project_sessions::delete_project_session(&path, &tool, &id)
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-/// 对话工作台删除历史会话：路径只从后端已保存的项目记录中解析。
-#[tauri::command]
-async fn delete_conversation_project_session(
-    app: AppHandle,
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    tool: String,
-    id: String,
-) -> Result<(), String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        saved_project_path(&state.projects, &project_id)?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(cwd) = std::fs::canonicalize(&path) {
-            app.state::<conversation_chat::ConversationChatState>()
-                .release_idle(Some(&cwd));
-        }
-        project_sessions::delete_project_session(&path, &tool, &id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// Release only idle Codex servers when handing control back to native CLIs.
-#[tauri::command]
-async fn conversation_chat_release_idle(app: AppHandle, enabled: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<conversation_chat::ConversationChatState>()
-            .set_resident_enabled(enabled);
-    })
-    .await
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2862,10 +2603,6 @@ fn terminal_create(
     // 不允许无效项目路径静默回退到应用默认目录，否则 `codex resume --last`
     // 可能按错误 cwd 接入另一个项目的最近会话。
     validate_terminal_cwd(&cwd)?;
-    if let Ok(project) = std::fs::canonicalize(&cwd) {
-        app.state::<conversation_chat::ConversationChatState>()
-            .release_idle(Some(&project));
-    }
     let id_reservation = TerminalIdReservation::reserve(state.used_ids.clone(), &id)?;
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -3214,195 +2951,12 @@ fn terminal_remote_info(state: State<TerminalState>) -> RemoteInfo {
     RemoteInfo { addrs, port, pin }
 }
 
-/// 主窗口拒绝了手机发起的一轮（项目正忙、助手未安装、会话已超窗……）：把原因发回手机。
-#[tauri::command]
-fn remote_conversation_reject(
-    run_id: String,
-    provider_id: String,
-    message: String,
-) -> Result<(), String> {
-    remote_chat::reject(&run_id, &provider_id, &message)
-}
-
-/// 手机停止发生在桌面准备阶段时，回传取消终态；活跃运行仍走原取消控制器。
-#[tauri::command]
-fn remote_conversation_cancel_pending(run_id: String, provider_id: String) -> Result<(), String> {
-    remote_chat::cancel_pending(&run_id, &provider_id)
-}
-
 /// 关闭「手机远程」面板时调用：真正停掉服务（清空 PIN、踢掉所有已连接的手机、
 /// 停止监听），而不是只隐藏桌面 UI。下次打开面板会重新生成新 PIN 并按需监听。
 #[tauri::command]
 fn terminal_remote_stop(state: State<TerminalState>) {
     state.hub.stop();
     crate::log_info!("手机远程服务已停止");
-}
-
-/// 在普通用户对话工作台里启动一轮已登记 CLI。项目路径始终从后端保存的项目记录
-/// 读取，不接受前端自行传入 cwd、可执行文件或参数。
-#[tauri::command]
-async fn conversation_chat_start(
-    app: AppHandle,
-    app_state: State<'_, Mutex<AppState>>,
-    request: conversation_chat::ConversationChatStartInput,
-) -> Result<conversation_chat::ConversationChatStartResult, String> {
-    // 先登记再启动：CLI 起来后的第一批事件可能早于这里返回，手机要能接上。
-    // 启动失败时主窗口在本地处理错误，手机只能从 run_start_failed 得知。
-    let run_id = request.run_id.clone();
-    let provider_id = request.provider_id.clone();
-    let registered = remote_chat::run_registered(
-        &request.run_id,
-        &request.project_id,
-        &request.provider_id,
-        &request.thread_id,
-        &request.prompt,
-    );
-    let result = start_conversation_run(app, app_state, request).await;
-    if let Err(error) = &result {
-        remote_chat::run_start_failed(&run_id, &provider_id, registered, error);
-    }
-    result
-}
-
-async fn start_conversation_run(
-    app: AppHandle,
-    app_state: State<'_, Mutex<AppState>>,
-    request: conversation_chat::ConversationChatStartInput,
-) -> Result<conversation_chat::ConversationChatStartResult, String> {
-    let project_path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == request.project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    let start_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if shared_memory_project(&start_app, &request.project_id)? != project_path {
-            return Err("项目路径已变化，请重试".into());
-        }
-        let chat_state = start_app.state::<conversation_chat::ConversationChatState>();
-        let run_id = request.run_id.clone();
-        let registered = shared_memory::begin_auto(
-            &start_app,
-            &request.project_id,
-            &project_path,
-            &request.provider_id,
-            &run_id,
-            &request.prompt,
-        )?;
-        let result = conversation_chat::start(
-            start_app.clone(),
-            chat_state.inner(),
-            &project_path,
-            request,
-        );
-        if result.is_err() && registered {
-            shared_memory::abort_auto(&start_app, &run_id);
-        }
-        result
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 列出当前项目里该 CLI 实际可发现的斜杠命令（skills / 自定义命令）。
-#[tauri::command]
-async fn conversation_slash_list(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    provider_id: String,
-) -> Result<conversation_slash::ConversationSlashList, String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        conversation_slash::list_slash_commands(&provider_id, &path)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 列出当前 CLI 在本机实际可用的模型，供 /model 选择。
-#[tauri::command]
-async fn conversation_model_list(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    provider_id: String,
-) -> Result<conversation_slash::ConversationModelList, String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        conversation_slash::list_models(&provider_id, &path)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 列出当前 CLI 实际支持的推理强度，供 /effort 选择。
-#[tauri::command]
-async fn conversation_effort_list(
-    app_state: State<'_, Mutex<AppState>>,
-    project_id: String,
-    provider_id: String,
-) -> Result<conversation_slash::ConversationEffortList, String> {
-    let path = {
-        let state = app_state.lock().map_err(|error| error.to_string())?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.local_path.clone())
-            .ok_or_else(|| "找不到这个项目，请刷新后重试".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        conversation_slash::list_efforts(&provider_id, &path)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 答复一条审批请求。前端只能传后端刚发出、且仍在等待的那条 ID 和三个已知
-/// 决定之一；对不上一律拒绝，绝不退化成"批准"。
-#[tauri::command]
-async fn conversation_chat_approve(
-    app: AppHandle,
-    run_id: String,
-    approval_id: String,
-    decision: String,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let chat_state = app.state::<conversation_chat::ConversationChatState>();
-        conversation_chat::approve(chat_state.inner(), &run_id, &approval_id, &decision)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 停止指定的对话 turn。后端按进程组回收，避免遗留工具子进程。
-#[tauri::command]
-async fn conversation_chat_cancel(app: AppHandle, run_id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let chat_state = app.state::<conversation_chat::ConversationChatState>();
-        conversation_chat::cancel(chat_state.inner(), &run_id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
 /// 探测本机 PATH 上已安装的登记 CLI。优先当前进程 PATH，登录壳仅补充 nvm / Homebrew。
@@ -3571,14 +3125,11 @@ pub fn run() {
         .manage(TermThemeLock(Mutex::new(())))
         .manage(proxy_settings::ProxySettingsLock(Mutex::new(())))
         .manage(EditorExitGuard::default())
-        .manage(conversation_chat::ConversationChatState::default())
         .manage(shared_memory::SharedMemoryState::default())
         .manage(video_preview::VideoPreviews::default())
         .setup(move |app| {
             // macOS WKWebView 会吞掉 ESC；本地 NSEvent 监听把裸 ESC 转成 native-esc。
             native_esc::install_native_esc_monitor(app.handle().clone());
-            // 手机远程的对话通道要把指令转给主窗口、读取项目记录。
-            remote_chat::install(app.handle().clone());
             // 会话状态感知：监控线程扫描"活跃后静默"的终端，emit terminal-attention
             let mon_app = app.handle().clone();
             std::thread::spawn(move || monitor_attention(mon_app, activity_for_monitor));
@@ -3651,8 +3202,6 @@ pub fn run() {
             terminal_close,
             terminal_remote_info,
             terminal_remote_stop,
-            remote_conversation_reject,
-            remote_conversation_cancel_pending,
             notify,
             git_status_batch,
             git_branch,
@@ -3669,19 +3218,7 @@ pub fn run() {
             list_project_sessions,
             preview_project_session,
             preview_session_handoff,
-            preview_conversation_transcript,
-            read_conversation_project_media,
-            read_conversation_git_diff,
-            read_conversation_link_file,
-            conversation_project_files,
-            conversation_mode_list,
-            list_conversation_session_titles,
-            set_conversation_session_title,
-            read_conversation_attachment_image,
-            pick_attachment_images,
-            export_conversation_markdown,
             delete_project_session,
-            delete_conversation_project_session,
             ensure_orchestra,
             write_orchestra_file,
             read_orchestra_file,
@@ -3696,13 +3233,6 @@ pub fn run() {
             save_term_themes,
             pick_theme_image,
             load_theme_image,
-            conversation_chat_start,
-            conversation_slash_list,
-            conversation_model_list,
-            conversation_effort_list,
-            conversation_chat_cancel,
-            conversation_chat_release_idle,
-            conversation_chat_approve,
             list_installed_clis,
             has_bash,
             open_url,
@@ -3712,10 +3242,6 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<conversation_chat::ConversationChatState>()
-                    .shutdown();
-            }
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 if !app_exit_is_confirmed(app) {
                     api.prevent_exit();

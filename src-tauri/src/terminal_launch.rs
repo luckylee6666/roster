@@ -31,13 +31,37 @@ fn command_with_binary(binary: &Path, cwd: &str, args: Vec<String>) -> CommandBu
     command
 }
 
+fn commandcode_binary() -> &'static str {
+    if cfg!(windows) {
+        "cmdc"
+    } else {
+        "cmd"
+    }
+}
+
+fn provider_binary(tool: &str) -> Option<&'static str> {
+    match tool.trim().to_ascii_lowercase().as_str() {
+        "claude" => Some("claude"),
+        "grok" => Some("grok"),
+        "codex" => Some("codex"),
+        "agy" => Some("agy"),
+        "opencode" => Some("opencode"),
+        "qwen" => Some("qwen"),
+        "mimo" => Some("mimo"),
+        "cmd" => Some(commandcode_binary()),
+        "pi" => Some("pi"),
+        "kilo" => Some("kilo"),
+        _ => None,
+    }
+}
+
 pub(crate) fn initial_cli_command(
     tool: &str,
     prompt: &str,
     cwd: &str,
 ) -> Result<CommandBuilder, String> {
     let args = initial_args(tool, prompt, cwd)?;
-    let name = crate::conversation_chat::provider_binary(tool).ok_or("未登记的 CLI")?;
+    let name = provider_binary(tool).ok_or("未登记的 CLI")?;
     let binary = crate::cli_detect::resolve_registered_cli_bin(name)?;
     // Batch files require cmd.exe's secondary string parsing. Fail closed on
     // Windows rather than quietly reintroducing a shell for this safe path.
