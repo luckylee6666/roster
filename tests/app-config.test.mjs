@@ -41,7 +41,7 @@ test('产品显示名为 Roster，bundle 与 crate 已切走旧名', async () =>
   assert.equal(config.identifier, 'com.lucky.roster');
   assert.equal(config.app.windows[0].title, 'Roster');
   assert.match(html, /<title>Roster<\/title>/);
-  assert.match(html, /<span>Roster<\/span>/);
+  assert.match(html, /<strong>Roster<\/strong>/);
   assert.match(cargo, /^name = "roster"$/m);
   assert.match(cargo, /^name = "roster_lib"$/m);
   assert.equal(pkg.name, 'roster');

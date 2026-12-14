@@ -52,14 +52,28 @@ function projectLine(group) {
   return line;
 }
 
-export function createTerminalProjectNav({ nav, list, input, count, getRows, activate }) {
+export function createTerminalProjectNav({ nav, section = null, list, input, count, getRows, activate, onFilterChange = null }) {
   let rendered = '';
+  const unified = Boolean(section);
   function refresh(visible) {
-    nav.hidden = !visible;
-    if (!visible) { input.value = ''; rendered = ''; return; }
+    if (!unified) {
+      nav.hidden = !visible;
+      if (!visible) { input.value = ''; rendered = ''; return; }
+    }
     const rows = getRows();
-    input.parentElement.hidden = rows.length < 7;
-    if (input.parentElement.hidden) input.value = '';
+    if (unified) {
+      section.hidden = !rows.length;
+      if (!rows.length) {
+        rendered = '';
+        list.replaceChildren();
+        count.textContent = '';
+        count.classList.remove('is-waiting');
+        return;
+      }
+    } else {
+      input.parentElement.hidden = rows.length < 7;
+      if (input.parentElement.hidden) input.value = '';
+    }
     const key = JSON.stringify([input.value, rows]);
     if (key === rendered) return;
     rendered = key;
@@ -84,11 +98,21 @@ export function createTerminalProjectNav({ nav, list, input, count, getRows, act
     const button = event.target.closest('button[data-id]');
     if (button) activate(button.dataset.id);
   });
-  input.addEventListener('input', () => refresh(true));
+  input.addEventListener('input', () => {
+    refresh(true);
+    onFilterChange?.(input.value);
+  });
   input.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Enter') list.querySelector('button[data-id]')?.click();
-    if (event.key === 'Escape') { input.value = ''; refresh(true); }
+    if (event.key === 'Enter') {
+      const firstRunning = list.querySelector('button[data-id]');
+      if (firstRunning) firstRunning.click();
+    }
+    if (event.key === 'Escape') {
+      input.value = '';
+      refresh(true);
+      onFilterChange?.('');
+    }
   });
   return { refresh };
 }

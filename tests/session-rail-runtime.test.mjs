@@ -26,7 +26,7 @@ test('文件树下方有可拖高度、可独立收起的会话条', () => {
   assert.match(pointer, /is-session-rail-resizing/);
 });
 
-test('会话条只做聚焦和续接，不复制卡片上的搜索预览删除', () => {
+test('会话条支持聚焦、续接、轻量筛选、预览与删除', () => {
   assert.match(main, /buildSessionRailModel\(/);
   assert.match(main, /sessionRailAction\(/);
   assert.match(main, /function openRailSession\(/);
@@ -36,8 +36,9 @@ test('会话条只做聚焦和续接，不复制卡片上的搜索预览删除',
   assert.match(main, /list_project_sessions/);
   assert.match(main, /进行中/);
   assert.match(main, /最近/);
-  assert.doesNotMatch(main, /session-rail[\s\S]{0,400}card-session-delete/);
-  assert.doesNotMatch(page, /id="session-rail"[\s\S]*card-session-search/);
+  assert.match(page, /id="session-rail-filter"/);
+  assert.match(main, /data-rail-action="preview"/);
+  assert.match(main, /data-rail-action="delete"/);
   assert.match(styles, /\.session-rail-item:hover/);
   assert.match(styles, /\.session-rail-item\.is-active/);
 });
@@ -46,8 +47,7 @@ test('会话条在退出、加载中、删除和打开坞时按状态刷新', ()
   assert.match(main, /s\.status = 'exited'[\s\S]{0,200}invalidateTerminalProjectSessionHistory\(s\)/);
   assert.match(main, /if \(historyCwd\) reloadVisibleProjectSessionHistory\(historyCwd\)/);
   assert.match(main, /sessionRailViewLoading\(cwd, history, sessionRailLoads\)/);
-  assert.match(main, /if \(card && expandedProjectIds\.has\(project\.id\)\) await expandProjectSessions/);
-  assert.match(main, /else if \(sameProjectCwd\(treeRoot, project\.localPath\)\) void syncSessionRail/);
+  assert.match(main, /if \(sameProjectCwd\(treeRoot, project\.localPath\)\) void syncSessionRail/);
   assert.match(main, /function invalidateProjectSessionHistory\([\s\S]*projectSessionCache\.delete\(project\.id\)/);
   assert.match(main, /const sessionRailLoads = projectSessionLoads/);
   assert.match(main, /function applySessionRailHeight\(/);

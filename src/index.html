@@ -17,82 +17,6 @@
     <link rel="stylesheet" href="terminal-switcher.css" />
   </head>
   <body>
-    <div class="layout" id="development-surface" aria-label="开发工作台">
-      <aside class="sider">
-        <div class="sider-logo">
-          <img src="assets/logo.png" width="32" height="32" alt="logo" />
-          <span>Roster</span>
-        </div>
-        <nav class="sider-menu">
-          <div class="menu-group">
-            <div class="menu-label">工作台</div>
-            <a class="menu-item active" href="#" data-group="all">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z"/>
-              </svg>
-              <span>全部项目</span>
-              <span class="menu-badge" id="count-all">0</span>
-            </a>
-          </div>
-          <div class="menu-group">
-            <div class="menu-label">项目分组</div>
-            <div id="group-list"></div>
-          </div>
-        </nav>
-      </aside>
-
-      <main class="main">
-        <header class="header">
-          <div class="header-actions">
-            <div class="search-wrap">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
-              </svg>
-              <input id="search-input" type="text" placeholder="搜索项目名称、路径..." data-app-view-focus />
-            </div>
-            <button class="btn" id="proxy-settings-entry" type="button" title="终端代理：开着时新启动的 CLI 走这个地址">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <circle cx="12" cy="12" r="8.2"/>
-                <path d="M3.8 12h16.4M12 3.8c2.4 2.6 3.6 5.4 3.6 8.2s-1.2 5.6-3.6 8.2c-2.4-2.6-3.6-5.4-3.6-8.2s1.2-5.6 3.6-8.2z"/>
-              </svg>
-              <span class="btn-label">代理</span>
-              <span class="proxy-switch-dot" id="proxy-switch-dot" data-on="0" aria-hidden="true"></span>
-            </button>
-            <button class="btn" id="remote-entry" type="button" title="手机远程">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <rect x="7" y="2.5" width="10" height="19" rx="2.5"/>
-                <path d="M11 18.5h2"/>
-              </svg>
-              <span class="btn-label">手机远程</span>
-            </button>
-            <button class="btn btn-primary" id="add-btn" type="button" title="新建项目">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 4.5v15m7.5-7.5h-15"/>
-              </svg>
-              <span class="btn-label btn-label-keep">新建项目</span>
-            </button>
-            <button class="btn" id="scan-btn" type="button" title="扫描导入">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z"/>
-              </svg>
-              <span class="btn-label">扫描导入</span>
-            </button>
-          </div>
-        </header>
-
-        <div class="content">
-          <div class="card-list" id="project-list"></div>
-          <div class="empty" id="empty-state" style="display:none;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
-              <path d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/>
-            </svg>
-            <h3>暂无项目</h3>
-            <p>点击「新建项目」添加，或「扫描导入」批量导入</p>
-          </div>
-        </div>
-      </main>
-    </div>
-
     <div id="development-overlays">
     <!-- 新建/编辑 Modal -->
     <div class="modal-mask" id="modal-overlay">
@@ -286,12 +210,14 @@
       </div>
     </div>
 
-    <!-- 内置终端：底部抽屉，多标签集中管理所有会话 -->
-    <div class="terminal-dock" id="terminal-dock">
+    <!-- 主工作台：全屏深色多项目 CLI 终端指挥台 -->
+    <div class="terminal-dock active maximized" id="terminal-dock">
       <div class="terminal-theme-backdrop" id="terminal-theme-backdrop" aria-hidden="true"></div>
       <div class="terminal-character-stage" id="terminal-character-stage" aria-hidden="true"></div>
-      <div class="terminal-resize" id="terminal-resize"></div>
       <div class="terminal-head">
+        <button class="term-tool-btn active" id="terminal-sidebar-btn" type="button" title="收起侧栏" aria-label="侧栏" aria-expanded="true" aria-controls="term-project-nav">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 5v14"/></svg>
+        </button>
         <div class="terminal-tabs" id="terminal-tabs"></div>
         <div class="terminal-switcher-wrap" id="terminal-switcher-wrap" hidden>
           <button id="terminal-switcher-btn" type="button" aria-label="全部终端" aria-haspopup="dialog" aria-controls="terminal-switcher-panel" aria-expanded="false">
@@ -422,12 +348,6 @@
             </button>
             <div class="term-theme-menu" id="terminal-theme-menu"></div>
           </div>
-          <button class="term-tool-btn" id="terminal-maximize-btn" title="最大化">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3.75 8.25V5.25A1.5 1.5 0 015.25 3.75h3M21 8.25V5.25a1.5 1.5 0 00-1.5-1.5h-3M3.75 15.75v3a1.5 1.5 0 001.5 1.5h3M21 15.75v3a1.5 1.5 0 01-1.5 1.5h-3"/></svg>
-          </button>
-          <button class="term-tool-btn" id="terminal-collapse-btn" title="收起面板">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg>
-          </button>
         </div>
       </div>
       <div class="orchestra-bar" id="orchestra-bar" hidden>
@@ -440,18 +360,54 @@
         <button class="orchestra-close" id="orchestra-close" type="button" title="结束这场协作" aria-label="结束这场协作">&times;</button>
       </div>
       <div class="terminal-main">
-        <nav class="term-project-nav" id="term-project-nav" aria-label="打开的终端" hidden>
-            <div class="term-project-nav-head"><strong>打开的终端</strong><span id="term-project-nav-count"></span></div>
-            <label class="term-project-search" hidden>
-              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4.2"/><path d="m10 10 3.3 3.3"/></svg>
-              <input id="term-project-filter" class="term-project-filter" type="search" placeholder="筛选项目或 CLI" aria-label="筛选打开的终端" autocomplete="off" spellcheck="false" />
-            </label>
-            <div class="term-project-list" id="term-project-list"></div>
+        <nav class="term-project-nav" id="term-project-nav" aria-label="工作区侧栏">
+          <div class="ws-sidebar-top">
+            <div class="ws-brand">
+              <img src="assets/logo.png" width="22" height="22" alt="" />
+              <strong>Roster</strong>
+            </div>
+            <div class="ws-sidebar-actions">
+              <button class="ws-icon-btn" id="add-btn" type="button" title="新建项目" aria-label="新建项目">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <button class="ws-icon-btn" id="scan-btn" type="button" title="扫描目录导入项目" aria-label="扫描导入">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z"/></svg>
+              </button>
+            </div>
+          </div>
+          <label class="term-project-search">
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4.2"/><path d="m10 10 3.3 3.3"/></svg>
+            <input id="term-project-filter" class="term-project-filter" type="search" placeholder="筛选项目或 CLI  ⌘K" aria-label="筛选项目或 CLI" autocomplete="off" spellcheck="false" />
+          </label>
+          <div class="ws-sidebar-scroll">
+            <section class="ws-nav-section" id="term-running-section" hidden aria-label="打开的终端">
+              <div class="term-project-nav-head"><strong>运行中</strong><span id="term-project-nav-count"></span></div>
+              <div class="term-project-list" id="term-project-list"></div>
+            </section>
+            <section class="ws-nav-section ws-projects-section" id="term-projects-section" aria-label="全部项目">
+              <div class="term-project-nav-head"><strong>项目</strong><span id="count-all">0</span></div>
+              <div class="ws-project-tree" id="workspace-project-tree"></div>
+            </section>
+          </div>
+          <div class="ws-sidebar-foot">
+            <button class="ws-foot-btn" id="proxy-settings-entry" type="button" title="终端代理：开着时新启动的 CLI 走这个地址">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8.2"/><path d="M3.8 12h16.4M12 3.8c2.4 2.6 3.6 5.4 3.6 8.2s-1.2 5.6-3.6 8.2c-2.4-2.6-3.6-5.4-3.6-8.2s1.2-5.6 3.6-8.2z"/></svg>
+              <span>代理</span>
+              <span class="proxy-switch-dot" id="proxy-switch-dot" data-on="0" aria-hidden="true"></span>
+            </button>
+            <button class="ws-foot-btn" id="remote-entry" type="button" title="手机远程镜像终端">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
+              <span>手机远程</span>
+              <span class="proxy-switch-dot" id="remote-switch-dot" data-on="0" aria-hidden="true"></span>
+            </button>
+          </div>
         </nav>
+        <div class="term-nav-splitter" id="term-nav-splitter" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度"></div>
         <div class="terminal-content">
           <div class="terminal-bodies" id="terminal-bodies" data-layout="single" data-arrangement="single">
             <div class="terminal-pane-splitter vertical" id="terminal-pane-splitter-vertical" aria-hidden="true"></div>
             <div class="terminal-pane-splitter horizontal" id="terminal-pane-splitter-horizontal" aria-hidden="true"></div>
+            <div class="terminal-empty-stage" id="terminal-empty-stage"></div>
           </div>
           <div class="file-preview" id="file-preview">
             <div class="file-preview-head">
@@ -544,6 +500,10 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
               </button>
             </div>
+            <label class="session-rail-search" id="session-rail-search" hidden>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4.2"/><path d="m10 10 3.3 3.3"/></svg>
+              <input id="session-rail-filter" type="search" placeholder="筛选历史会话" aria-label="筛选历史会话" autocomplete="off" spellcheck="false" />
+            </label>
             <div class="session-rail-body" id="session-rail-body"></div>
           </section>
         </aside>
@@ -656,11 +616,35 @@
       </div>
     </div>
 
-    <!-- 浮动开关：收起时显示，带会话数角标 -->
-    <button class="terminal-fab" id="terminal-fab" title="终端">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.375 3h17.25c.621 0 1.125.504 1.125 1.125v15.75c0 .621-.504 1.125-1.125 1.125H3.375c-.621 0-1.125-.504-1.125-1.125V4.125C2.25 3.504 2.754 3 3.375 3z"/></svg>
-      <span class="terminal-fab-badge" id="terminal-fab-badge" style="display:none;">0</span>
-    </button>
+    <!-- 项目右键 / 更多菜单 -->
+    <div class="tree-ctx-menu" id="project-context-menu" role="menu" aria-label="项目操作">
+      <div class="ctx-item" data-action="orchestra">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 4.5v5m0 0L6.5 14m5.5-4.5L17.5 14M6.5 14v5m11-5v5"/></svg>
+        <span>开协作</span>
+      </div>
+      <div class="ctx-item" data-action="blank-term">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h3.5"/></svg>
+        <span>打开空白终端</span>
+      </div>
+      <div class="ctx-sep"></div>
+      <div class="ctx-item" data-action="edit">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M16.5 4.5l3 3M4 20l1-4L16.5 4.5l3 3L8 19l-4 1z"/></svg>
+        <span>编辑项目</span>
+      </div>
+      <div class="ctx-item" data-action="folder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+        <span>打开文件夹</span>
+      </div>
+      <div class="ctx-item" data-action="copy-path">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+        <span>复制路径</span>
+      </div>
+      <div class="ctx-sep"></div>
+      <div class="ctx-item ctx-danger" data-action="delete">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14.74 9l-.35 9m-4.78 0L9.26 9M5 6h14m-2 0l-.7 13.2a2 2 0 01-2 1.8H8.7a2 2 0 01-2-1.8L6 6m3 0V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg>
+        <span>删除项目</span>
+      </div>
+    </div>
     </div>
 
     <!-- Prompt 片段库：两种工作台共用，不能放在会被 hidden + inert 的 development-overlays 内 -->

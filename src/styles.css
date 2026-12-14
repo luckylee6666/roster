@@ -1,143 +1,80 @@
 :root {
-  /* 对话工作台配色令牌：浅色为准，深色只覆盖同名令牌 */
-  color-scheme: light;
-  --chat-ink: #1b2430;
-  --chat-strong-ink: #46505d;
-  --chat-body-ink: #292c30;
-  --chat-label: #4c535d;
-  --chat-muted: #5c6675;
-  --chat-faint: #8b94a1;
-  --chat-placeholder: #a6aab0;
-  --chat-control-ink: #565d68;
-  --chat-disabled-ink: #8e949d;
-  --chat-line: #e3e8ef;
-  --chat-soft-line: #eef1f5;
-  --chat-control-line: #d7dade;
-  --chat-control-line-hover: #b7c1cf;
-  --chat-focus-line: #9fb6dd;
-  --chat-bg: #f4f6fa;
-  --chat-panel: #ffffff;
-  --chat-panel-soft: #f7f8f9;
-  --chat-side: #eef1f6;
-  --chat-bubble: #f0f1f3;
-  --chat-disabled-bg: #f5f5f4;
-  --chat-veil: rgba(255, 255, 255, 0.82);
-  --chat-veil-strong: rgba(255, 255, 255, 0.96);
-  --chat-veil-soft: rgba(255, 255, 255, 0.62);
-  --chat-line-veil: rgba(236, 238, 239, 0.7);
-  --chat-hover-bg: rgba(31, 35, 40, 0.065);
-  --chat-hover-bg-soft: rgba(31, 35, 40, 0.05);
-  --chat-shadow: rgba(28, 31, 36, 0.12);
-  --chat-accent: #4f46e5;
-  --chat-accent-strong: #4338ca;
-  --chat-accent-deep: #3f3f8c;
-  --chat-accent-soft: #eef0ff;
-  --chat-accent-line: #b8b6f0;
-  --chat-accent-glow: rgba(79, 70, 229, 0.10);
-  --chat-accent-glow-soft: rgba(79, 70, 229, 0.08);
-  --chat-accent-glow-strong: rgba(79, 70, 229, 0.36);
-  --chat-accent-shadow: rgba(40, 36, 90, 0.10);
-  --chat-active-ink: #174ea6;
-  --chat-link: #245bb8;
-  --chat-success: #1f8a5b;
-  --chat-success-line: rgba(31, 138, 91, 0.4);
-  --chat-success-glow: rgba(33, 138, 88, 0.10);
-  --chat-danger-ink: #ad3f3f;
-  --chat-danger-bg: #fff0ef;
-  --chat-danger-line: #d86161;
-  --chat-warn-ink: #785d24;
-  --chat-warn-bg: #fff9e9;
-  --chat-warn-line: #d6a333;
-  --chat-info-ink: #2f5fb3;
-  --chat-info-bg: #edf3fc;
-  --chat-info-line: #c4d3e9;
-  --chat-done-ink: #267b51;
-  --chat-done-bg: #edf8f2;
-  --chat-done-line: #bcdacb;
-  --chat-dot-idle: #9da2aa;
-  --chat-dot-missing: #d36b52;
-  --chat-dot-loading: #d7962c;
-  --chat-dot-history: #7a70a6;
-  --chat-code-bg: #202329;
-  --chat-code-line: #30343b;
-  --chat-code-ink: #e9edf2;
-  --chat-inline-code-bg: #eef0f3;
-  --chat-inline-code-ink: #394454;
+  color-scheme: dark;
 
-  /* 各 CLI 的来源色标 */
-  --tool-claude-ink: #9a4f3c;
-  --tool-claude-bg: #fbefeb;
-  --tool-claude-line: #f0d8d0;
-  --tool-grok-ink: #86631f;
-  --tool-grok-bg: #faf3e2;
-  --tool-grok-line: #eee0bb;
-  --tool-codex-ink: #2c5e9f;
-  --tool-codex-bg: #eaf2fc;
-  --tool-codex-line: #cedff3;
-  --tool-opencode-ink: #477637;
-  --tool-opencode-bg: #eef6e9;
-  --tool-opencode-line: #d8e9cf;
-  --tool-agy-ink: #1b7b92;
-  --tool-agy-bg: #e8f7fa;
-  --tool-agy-line: #ccebef;
-  --tool-qwen-ink: #ad4772;
-  --tool-qwen-bg: #fbeaf2;
-  --tool-qwen-line: #f0d2e0;
-  --tool-mimo-ink: #b9581f;
-  --tool-mimo-bg: #fff0e6;
-  --tool-mimo-line: #f3d7c6;
-  --tool-cmd-ink: #5b49b5;
-  --tool-cmd-bg: #f1eefb;
-  --tool-cmd-line: #ddd5f2;
-  --tool-pi-ink: #287866;
-  --tool-pi-bg: #e8f5f0;
-  --tool-pi-line: #c9e7da;
-  --tool-kilo-ink: #705700;
-  --tool-kilo-bg: #fff8cf;
-  --tool-kilo-line: #e8d56b;
+  /* 各 CLI 的深色来源色标 */
+  --tool-claude-ink: #f0a58f;
+  --tool-claude-bg: rgba(240, 165, 143, 0.13);
+  --tool-claude-line: rgba(240, 165, 143, 0.28);
+  --tool-grok-ink: #e8c46c;
+  --tool-grok-bg: rgba(232, 196, 108, 0.13);
+  --tool-grok-line: rgba(232, 196, 108, 0.28);
+  --tool-codex-ink: #86b6f2;
+  --tool-codex-bg: rgba(134, 182, 242, 0.13);
+  --tool-codex-line: rgba(134, 182, 242, 0.28);
+  --tool-opencode-ink: #95cf7f;
+  --tool-opencode-bg: rgba(149, 207, 127, 0.13);
+  --tool-opencode-line: rgba(149, 207, 127, 0.28);
+  --tool-agy-ink: #6fd0e4;
+  --tool-agy-bg: rgba(111, 208, 228, 0.13);
+  --tool-agy-line: rgba(111, 208, 228, 0.28);
+  --tool-qwen-ink: #f08fb9;
+  --tool-qwen-bg: rgba(240, 143, 185, 0.13);
+  --tool-qwen-line: rgba(240, 143, 185, 0.28);
+  --tool-mimo-ink: #f5a36e;
+  --tool-mimo-bg: rgba(245, 163, 110, 0.13);
+  --tool-mimo-line: rgba(245, 163, 110, 0.28);
+  --tool-cmd-ink: #b4a4f2;
+  --tool-cmd-bg: rgba(180, 164, 242, 0.13);
+  --tool-cmd-line: rgba(180, 164, 242, 0.28);
+  --tool-pi-ink: #7de8d4;
+  --tool-pi-bg: rgba(125, 232, 212, 0.13);
+  --tool-pi-line: rgba(125, 232, 212, 0.28);
+  --tool-kilo-ink: #f4da61;
+  --tool-kilo-bg: rgba(244, 218, 97, 0.13);
+  --tool-kilo-line: rgba(244, 218, 97, 0.28);
 
-  /* Ant Design 色彩系统 */
-  --blue: #1677ff;
-  --blue-hover: #4096ff;
-  --blue-active: #0958d9;
-  --blue-bg: #e6f4ff;
-  --blue-border: #91caff;
+  /* 深蓝灰主色系 */
+  --blue: #4c8dff;
+  --blue-hover: #6ba1ff;
+  --blue-active: #3470e0;
+  --blue-bg: rgba(76, 141, 255, 0.14);
+  --blue-border: rgba(76, 141, 255, 0.34);
 
-  --green: #52c41a;
-  --green-bg: #f6ffed;
-  --green-border: #b7eb8f;
+  --green: #4ade80;
+  --green-bg: rgba(74, 222, 128, 0.12);
+  --green-border: rgba(74, 222, 128, 0.32);
 
-  --orange: #faad14;
-  --orange-bg: #fffbe6;
-  --orange-border: #ffe58f;
+  --orange: #f5b952;
+  --orange-bg: rgba(245, 185, 82, 0.14);
+  --orange-border: rgba(245, 185, 82, 0.34);
 
-  --red: #ff4d4f;
-  --red-bg: #fff2f0;
-  --red-border: #ffccc7;
+  --red: #f87171;
+  --red-bg: rgba(248, 113, 113, 0.14);
+  --red-border: rgba(248, 113, 113, 0.34);
 
-  --purple: #722ed1;
-  --purple-bg: #f9f0ff;
-  --purple-border: #d3adf7;
+  --purple: #a78bfa;
+  --purple-bg: rgba(167, 139, 250, 0.14);
+  --purple-border: rgba(167, 139, 250, 0.34);
 
-  /* 中性色 */
-  --text-0: #000000;
-  --text-1: #141414;
-  --text-2: #595959;
-  --text-3: #8c8c8c;
-  --text-4: #bfbfbf;
+  /* 深色中性表面与文字 */
+  --text-0: #f3f7ff;
+  --text-1: #e4eaf4;
+  --text-2: #a5b2c5;
+  --text-3: #78869b;
+  --text-4: #525f73;
 
-  --bg-0: #ffffff;
-  --bg-1: #fafafa;
-  --bg-2: #f5f5f5;
-  --bg-3: #f0f0f0;
+  --bg-0: #171c25;
+  --bg-1: #12161f;
+  --bg-2: #1e2533;
+  --bg-3: #273041;
 
-  --border: #d9d9d9;
-  --border-hover: #4096ff;
+  --border: #2a3344;
+  --border-hover: #4e73b8;
 
   /* 阴影 */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px 0 rgba(0, 0, 0, 0.02);
-  --shadow-md: 0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 9px 28px 8px rgba(0, 0, 0, 0.05);
-  --shadow-lg: 0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 9px 28px 8px rgba(0, 0, 0, 0.05);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 18px 46px rgba(0, 0, 0, 0.52), 0 4px 12px rgba(0, 0, 0, 0.32);
+  --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.6), 0 6px 16px rgba(0, 0, 0, 0.36);
 
   /* 圆角 */
   --radius-sm: 6px;
@@ -285,7 +222,7 @@ body {
 
 .menu-item.active .menu-badge {
   background: var(--blue);
-  color: var(--bg-0);
+  color: #ffffff;
 }
 
 /* 分组名 + 就地重命名 */
@@ -583,38 +520,41 @@ body {
 }
 
 .btn-primary {
-  background: var(--blue);
-  border-color: var(--blue);
-  color: var(--bg-0);
+  background: linear-gradient(180deg, #4c8dff 0%, #3a76ea 100%);
+  border-color: #4c8dff;
+  color: #ffffff;
+  font-weight: 500;
 }
 
 .btn-primary:hover {
-  background: var(--blue-hover);
-  border-color: var(--blue-hover);
-  color: var(--bg-0);
+  background: linear-gradient(180deg, #639dff 0%, #4883f2 100%);
+  border-color: #639dff;
+  color: #ffffff;
 }
 
 .btn-default {
-  background: var(--bg-0);
-  border-color: var(--border);
+  background: var(--bg-2);
+  border-color: #364156;
   color: var(--text-1);
 }
 
 .btn-default:hover {
-  color: var(--blue);
-  border-color: var(--blue);
+  background: var(--bg-3);
+  color: #f3f7ff;
+  border-color: #526585;
 }
 
 .btn-danger {
-  background: var(--red);
-  border-color: var(--red);
-  color: var(--bg-0);
+  background: #dc4c4e;
+  border-color: #dc4c4e;
+  color: #ffffff;
+  font-weight: 500;
 }
 
 .btn-danger:hover {
-  background: #ff7875;
-  border-color: #ff7875;
-  color: var(--bg-0);
+  background: #ef5f61;
+  border-color: #ef5f61;
+  color: #ffffff;
 }
 
 /* 内容区 */
@@ -1112,17 +1052,17 @@ body {
 }
 
 .cli-launch-item.is-danger {
-  color: #cf1322;
+  color: #fca5a5;
 }
 
 .cli-launch-item.is-danger:hover {
-  background: #fff1f0;
+  background: rgba(248, 113, 113, 0.14);
 }
 
 /* 以 --yolo 启动的终端标签：徽标转 danger，别让人忘了它在绕权限。 */
 .term-tab-tool.is-full-access {
-  color: #cf1322;
-  background: #fff1f0;
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.18);
 }
 
 /* ===== 项目 Git 状态徽标 ===== */
@@ -1229,12 +1169,12 @@ body {
 .modal-mask {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(7, 10, 16, 0.62);
   /* 高于内置终端面板(1500)/其菜单,否则终端开着时弹窗会被压在底下 */
   z-index: 1800;
   opacity: 0;
   visibility: hidden;
-  transition: all 0.2s;
+  transition: opacity 0.14s ease;
 }
 
 .modal-mask.active {
@@ -1383,12 +1323,13 @@ body {
   min-height: 0;
   overflow: hidden;
   background: var(--bg-0);
-  border-radius: var(--radius-lg);
+  border: 1px solid rgba(180, 198, 224, 0.14);
+  border-radius: 11px;
   width: 100%;
   max-width: 520px;
   box-shadow: var(--shadow-lg);
-  transform: scale(0.9);
-  transition: transform 0.2s;
+  transform: scale(0.96);
+  transition: transform 0.16s ease;
 }
 
 .modal-mask.active .modal {
@@ -1517,21 +1458,21 @@ body {
 .form-select,
 .form-textarea {
   width: 100%;
-  height: 32px;
-  padding: 4px 11px;
-  font-size: var(--fs-menu);
+  height: 36px;
+  padding: 6px 12px;
+  font-size: var(--fs-meta);
   color: var(--text-1);
-  background: var(--bg-0);
-  border: 1px solid var(--border);
+  background: var(--bg-1);
+  border: 1px solid #303b4f;
   border-radius: var(--radius-sm);
   outline: none;
-  transition: all 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
   font-family: inherit;
 }
 
 .form-textarea {
   height: auto;
-  padding: 8px 11px;
+  padding: 8px 12px;
   resize: vertical;
 }
 
@@ -1539,7 +1480,8 @@ body {
 .form-select:focus,
 .form-textarea:focus {
   border-color: var(--blue);
-  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.1);
+  background: #0e121a;
+  box-shadow: 0 0 0 3px rgba(76, 141, 255, 0.18);
 }
 
 .form-input::placeholder,
@@ -2320,19 +2262,15 @@ body {
   background: #2b313d;
 }
 
-/* ========== 内置终端 底部抽屉 ========== */
+/* ========== 主工作台（全屏常驻） ========== */
 .terminal-dock {
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 340px;
+  inset: 0;
+  height: 100vh;
   z-index: 1500;
-  display: none;
+  display: flex;
   flex-direction: column;
-  background: #1b1f27;
-  border-top: 1px solid #2b313d;
-  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.28);
+  background: #141821;
 }
 
 .terminal-dock.active {
@@ -3982,9 +3920,97 @@ body {
   padding: 4px 0 8px;
 }
 
-.session-rail.is-collapsed .session-rail-body {
+.session-rail.is-collapsed .session-rail-body,
+.session-rail.is-collapsed .session-rail-search {
   display: none;
 }
+
+.session-rail-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 10px 2px;
+  padding: 4px 7px;
+  border: 1px solid rgba(174, 192, 212, 0.12);
+  border-radius: 6px;
+  background: rgba(9, 13, 20, 0.45);
+  color: #7c899d;
+}
+.session-rail-search[hidden] { display: none; }
+.session-rail-search:focus-within { border-color: rgba(125, 179, 255, 0.45); }
+.session-rail-search svg { width: 12px; height: 12px; flex: none; }
+.session-rail-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #dfe6f2;
+  font: inherit;
+  font-size: 11.5px;
+}
+.session-rail-search input::placeholder { color: #69758a; }
+
+.session-rail-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.session-rail-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.session-rail-row .session-rail-item {
+  flex: 1;
+  min-width: 0;
+  padding-right: 10px;
+}
+.session-rail-row .session-rail-item:hover {
+  background: transparent;
+}
+.session-rail-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 2px 1px 16px;
+  background: linear-gradient(90deg, transparent, #1a1f29 28%, #1a1f29);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.session-rail-row:hover .session-rail-actions,
+.session-rail-row:focus-within .session-rail-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.session-rail-action-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #8895aa;
+  cursor: pointer;
+}
+.session-rail-action-btn svg { width: 13px; height: 13px; }
+.session-rail-action-btn:hover { background: rgba(255, 255, 255, 0.08); color: #e6edf8; }
+.session-rail-action-btn.is-danger:hover { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
+.session-rail-budget {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.session-rail-budget.is-long { color: #f5b952; background: rgba(245, 185, 82, 0.14); }
+.session-rail-budget.is-over { color: #fca5a5; background: rgba(248, 113, 113, 0.16); }
 
 .session-rail-label {
   padding: 6px 12px 2px;
@@ -5202,22 +5228,6 @@ body {
 .remote-card-url { width: 100%; padding: 7px 10px; font-family: "JetBrains Mono", Menlo, monospace;
   font-size: 13px; color: var(--text-1); background: var(--bg-2); border: 1px solid var(--border);
   border-radius: 6px; overflow-x: auto; white-space: nowrap; }
-
-/* 手机远程保持连接时的标记：两个工作台的入口都要看得出"正在对外监听"。 */
-#remote-entry { position: relative; }
-#remote-entry.is-live::after {
-  content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px;
-  border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2px var(--bg-1, #fff);
-}
-.conversation-remote-entry[data-live="true"] { color: var(--chat-ink); }
-.conversation-remote-entry[data-live="true"] svg { color: var(--chat-success); }
-.conversation-remote-entry[data-live="true"] .conversation-remote-state {
-  display: inline-flex; align-items: center; gap: 5px; color: var(--chat-success);
-}
-.conversation-remote-entry[data-live="true"] .conversation-remote-state::before {
-  content: ""; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--chat-success); box-shadow: 0 0 0 3px var(--chat-success-glow);
-}
 
 @container term-head (max-width: 1060px) {
   .terminal-head-tools { gap: 2px; padding: 0 5px; }
