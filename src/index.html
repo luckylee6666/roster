@@ -211,12 +211,20 @@
     </div>
 
     <!-- 主工作台：全屏深色多项目 CLI 终端指挥台 -->
-    <div class="terminal-dock active maximized" id="terminal-dock">
+    <div class="terminal-dock active maximized" id="terminal-dock" data-center-view="projects">
       <div class="terminal-theme-backdrop" id="terminal-theme-backdrop" aria-hidden="true"></div>
       <div class="terminal-character-stage" id="terminal-character-stage" aria-hidden="true"></div>
       <div class="terminal-head">
-        <button class="term-tool-btn active" id="terminal-sidebar-btn" type="button" title="收起侧栏" aria-label="侧栏" aria-expanded="true" aria-controls="term-project-nav">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 5v14"/></svg>
+        <div class="terminal-head-brand">
+          <img src="assets/logo.png" width="20" height="20" alt="" />
+          <strong>Roster</strong>
+          <button class="term-tool-btn active" id="terminal-sidebar-btn" type="button" title="收起侧栏" aria-label="侧栏" aria-expanded="true" aria-controls="term-project-nav">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 5v14"/></svg>
+          </button>
+        </div>
+        <button class="term-projects-tab active" id="terminal-projects-tab" type="button" aria-pressed="true" title="项目列表">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.75 6.75A2.25 2.25 0 016 4.5h4.2l1.8 2.25H18A2.25 2.25 0 0120.25 9v8.25A2.25 2.25 0 0118 19.5H6a2.25 2.25 0 01-2.25-2.25z"/></svg>
+          <span>项目</span>
         </button>
         <div class="terminal-tabs" id="terminal-tabs"></div>
         <div class="terminal-switcher-wrap" id="terminal-switcher-wrap" hidden>
@@ -361,31 +369,21 @@
       </div>
       <div class="terminal-main">
         <nav class="term-project-nav" id="term-project-nav" aria-label="工作区侧栏">
-          <div class="ws-sidebar-top">
-            <div class="ws-brand">
-              <img src="assets/logo.png" width="22" height="22" alt="" />
-              <strong>Roster</strong>
-            </div>
-            <div class="ws-sidebar-actions">
-              <button class="ws-icon-btn" id="add-btn" type="button" title="新建项目" aria-label="新建项目">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
-              </button>
-              <button class="ws-icon-btn" id="scan-btn" type="button" title="扫描目录导入项目" aria-label="扫描导入">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z"/></svg>
-              </button>
-            </div>
-          </div>
           <label class="term-project-search">
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4.2"/><path d="m10 10 3.3 3.3"/></svg>
-            <input id="term-project-filter" class="term-project-filter" type="search" placeholder="筛选项目或 CLI  ⌘K" aria-label="筛选项目或 CLI" autocomplete="off" spellcheck="false" />
+            <input id="term-project-filter" class="term-project-filter" type="search" placeholder="筛选项目或终端  ⌘K" aria-label="筛选项目或终端" autocomplete="off" spellcheck="false" />
           </label>
           <div class="ws-sidebar-scroll">
             <section class="ws-nav-section" id="term-running-section" hidden aria-label="打开的终端">
               <div class="term-project-nav-head"><strong>运行中</strong><span id="term-project-nav-count"></span></div>
               <div class="term-project-list" id="term-project-list"></div>
             </section>
-            <section class="ws-nav-section ws-projects-section" id="term-projects-section" aria-label="全部项目">
-              <div class="term-project-nav-head"><strong>项目</strong><span id="count-all">0</span></div>
+            <section class="ws-nav-section ws-projects-section" id="term-projects-section" aria-label="项目分组">
+              <button class="ws-all-projects-btn is-selected" id="ws-all-projects-btn" type="button">
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="5" height="4.5" rx="1"/><rect x="9" y="2.5" width="5" height="4.5" rx="1"/><rect x="2" y="9" width="5" height="4.5" rx="1"/><rect x="9" y="9" width="5" height="4.5" rx="1"/></svg>
+                <span>全部项目</span>
+                <span id="count-all">0</span>
+              </button>
               <div class="ws-project-tree" id="workspace-project-tree"></div>
             </section>
           </div>
@@ -407,7 +405,24 @@
           <div class="terminal-bodies" id="terminal-bodies" data-layout="single" data-arrangement="single">
             <div class="terminal-pane-splitter vertical" id="terminal-pane-splitter-vertical" aria-hidden="true"></div>
             <div class="terminal-pane-splitter horizontal" id="terminal-pane-splitter-horizontal" aria-hidden="true"></div>
-            <div class="terminal-empty-stage" id="terminal-empty-stage"></div>
+            <section class="projects-hub" id="projects-hub" aria-label="项目列表">
+              <div class="projects-hub-bar">
+                <div class="projects-hub-groups" id="projects-hub-groups" role="tablist" aria-label="按分组筛选"></div>
+                <div class="projects-hub-actions">
+                  <button class="btn btn-default btn-sm" id="scan-btn" type="button" title="扫描目录导入项目">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z"/></svg>
+                    <span>扫描导入</span>
+                  </button>
+                  <button class="btn btn-primary btn-sm" id="add-btn" type="button" title="新建项目">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+                    <span>新建项目</span>
+                  </button>
+                </div>
+              </div>
+              <div class="projects-hub-scroll">
+                <div class="projects-hub-list" id="projects-hub-list"></div>
+              </div>
+            </section>
           </div>
           <div class="file-preview" id="file-preview">
             <div class="file-preview-head">
@@ -645,6 +660,9 @@
         <span>删除项目</span>
       </div>
     </div>
+
+    <!-- 项目 CLI 选择弹出菜单（点分体按钮 ▾ 打开） -->
+    <div class="project-cli-picker" id="project-cli-picker" role="menu" aria-label="选择 CLI"></div>
     </div>
 
     <!-- Prompt 片段库：两种工作台共用，不能放在会被 hidden + inert 的 development-overlays 内 -->

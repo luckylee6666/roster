@@ -33,7 +33,7 @@ test('历史会话支持搜索、预览、删除，并与运行中标签对齐',
 test('移除写死三家的开一套与重复的恢复现场按钮，保留灵活的开协作', () => {
   assert.doesNotMatch(html, /class="action-btn kit-btn"/);
   assert.doesNotMatch(html, /class="action-btn context-btn"/);
-  assert.match(html, /class="ws-cli-orchestra"/);
+  assert.match(html, /ws-cli-orchestra/);
   assert.match(page, /data-action="orchestra"/);
   assert.match(html, /PROJECT_KIT_LAYOUT/);
 });

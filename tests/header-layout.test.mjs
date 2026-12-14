@@ -15,10 +15,12 @@ test('主工作台左栏集成项目操作与底部代理/手机远程，顶栏�
   assert.doesNotMatch(page, /id="export-btn"/);
 
   assert.match(page, /id="terminal-sidebar-btn"/);
-  assert.match(page, /id="add-btn"[\s\S]*?aria-label="新建项目"/);
-  assert.match(page, /id="scan-btn"[\s\S]*?aria-label="扫描导入"/);
+  assert.match(page, /id="terminal-projects-tab"/);
+  assert.match(page, /id="add-btn"[\s\S]*?<span>新建项目<\/span>/);
+  assert.match(page, /id="scan-btn"[\s\S]*?<span>扫描导入<\/span>/);
   assert.match(page, /id="proxy-settings-entry"[\s\S]*?id="proxy-switch-dot"/);
   assert.match(page, /id="remote-entry"[\s\S]*?id="remote-switch-dot"/);
   assert.match(switcherStyles, /\.ws-sidebar-foot\s*\{/);
-  assert.match(switcherStyles, /\.terminal-empty-stage\s*\{/);
+  assert.match(switcherStyles, /\.projects-hub\s*\{/);
+  assert.match(switcherStyles, /\.ws-cli-split\s*\{/);
 });

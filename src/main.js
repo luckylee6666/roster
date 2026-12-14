@@ -101,12 +101,13 @@ import { createTerminalProjectNav } from './terminal-project-nav.js';
 import {
   SIDEBAR_WIDTH_KEY,
   clampSidebarWidth,
+  defaultCliForProject,
+  filterProjectsForHub,
   groupProjectsForSidebar,
-  readCollapsedGroups,
+  readExpandedGroups,
   readSidebarOpen,
-  recentProjectsForEmptyStage,
   sidebarGitSummary,
-  writeCollapsedGroups,
+  writeExpandedGroups,
   writeSidebarOpen,
 } from './workspace-sidebar.js';
 import { nativeFileDropPoint } from './native-file-drop.js';
@@ -179,8 +180,9 @@ let snippets = [];
 let currentEditId = null;
 let pendingConfirm = null;
 let pendingConfirmCancel = null;
-let expandedSidebarProjectId = '';
-let collapsedSidebarGroups = readCollapsedGroups(localStorage);
+let centerView = 'projects';
+let activeProjectGroup = 'all';
+let expandedSidebarGroups = readExpandedGroups(localStorage);
 let sidebarOpen = readSidebarOpen(localStorage);
 const projectGitCache = new Map();
 
@@ -188,9 +190,14 @@ const $ = id => document.getElementById(id);
 
 const el = {
   projectTree: $('workspace-project-tree'),
+  allProjectsBtn: $('ws-all-projects-btn'),
   sidebarFilter: $('term-project-filter'),
   countAll: $('count-all'),
   addBtn: $('add-btn'),
+  projectsHub: $('projects-hub'),
+  projectsHubGroups: $('projects-hub-groups'),
+  projectsHubList: $('projects-hub-list'),
+  projectCliPicker: $('project-cli-picker'),
   modal: $('modal-overlay'),
   modalTitle: $('modal-title'),
   modalClose: $('modal-close'),
@@ -262,7 +269,33 @@ let sharedMemoryController = null;
 let terminalRestoreOffered = false;
 
 function developerTerminalVisible() {
-  return Boolean(termEl?.dock?.classList?.contains('active'));
+  return Boolean(termEl?.dock?.classList?.contains('active')) && centerView === 'terminal';
+}
+
+function setCenterView(view) {
+  const next = view === 'terminal' && sessions.size > 0 ? 'terminal' : 'projects';
+  centerView = next;
+  if (termEl?.dock) termEl.dock.dataset.centerView = next;
+  if (termEl?.projectsTab) {
+    termEl.projectsTab.classList.toggle('active', next === 'projects');
+    termEl.projectsTab.setAttribute('aria-pressed', String(next === 'projects'));
+  }
+  if (el.projectsHub) el.projectsHub.hidden = next !== 'projects';
+  closeProjectCliPicker();
+  if (next === 'projects') {
+    projectVideoPreview.pause();
+    renderProjectsHub();
+    renderWorkspaceProjectTree();
+    syncVisibleSessionWebgl();
+  } else {
+    renderWorkspaceProjectTree();
+    syncVisibleSessionWebgl({ forceClearAtlas: true });
+    requestAnimationFrame(() => {
+      applySessionRailHeight();
+      scheduleFitVisibleSessions(true);
+      if (activeSession) sessions.get(activeSession)?.term.focus();
+    });
+  }
 }
 
 async function init() {
@@ -337,11 +370,12 @@ async function load() {
     try { await invoke('shared_memory_initialize', sharedMemoryMigration(projects, legacyMemory)); }
     catch { msg('项目记忆暂不可用，其他功能可正常使用', 'info'); }
     try { snippets = await invoke('get_snippets'); } catch (_) { snippets = []; }
-    if (expandedSidebarProjectId && !projects.some(p => p.id === expandedSidebarProjectId)) {
-      expandedSidebarProjectId = '';
+    const validGroups = new Set(Object.keys(getGroups()));
+    if (activeProjectGroup !== 'all' && !validGroups.has(activeProjectGroup)) {
+      activeProjectGroup = 'all';
     }
     renderWorkspaceProjectTree();
-    renderEmptyTerminalStage();
+    renderProjectsHub();
     syncSessionHandoffButton();
     renderSnippetQuick();
     startScheduler();
@@ -387,12 +421,19 @@ function activeTerminalForProject(project) {
   return best?.id || null;
 }
 
+function selectProjectGroup(groupName) {
+  activeProjectGroup = groupName || 'all';
+  setCenterView('projects');
+}
+
 function renderWorkspaceProjectTree() {
   if (!el.projectTree) return;
-  closeCliLaunchMenu();
   const query = el.sidebarFilter?.value || '';
-  const groups = groupProjectsForSidebar(projects, { query, collapsedGroups: collapsedSidebarGroups });
+  const groups = groupProjectsForSidebar(projects, { query, expandedGroups: expandedSidebarGroups });
   if (el.countAll) el.countAll.textContent = String(projects.length);
+  if (el.allProjectsBtn) {
+    el.allProjectsBtn.classList.toggle('is-selected', centerView === 'projects' && activeProjectGroup === 'all');
+  }
   if (el.groupSuggestions) {
     el.groupSuggestions.innerHTML = Object.keys(getGroups())
       .filter(g => g !== '未分组')
@@ -400,30 +441,33 @@ function renderWorkspaceProjectTree() {
       .join('');
   }
   if (!projects.length) {
-    el.projectTree.innerHTML = '<div class="ws-tree-empty">还没有项目，点上方 + 添加</div>';
+    el.projectTree.innerHTML = '<div class="ws-tree-empty">暂无项目</div>';
     return;
   }
   if (!groups.length) {
     el.projectTree.innerHTML = '<div class="ws-tree-empty">没有匹配的项目</div>';
     return;
   }
-  const activeCwd = activeSession ? sessions.get(activeSession)?.cwd || '' : '';
-  el.projectTree.innerHTML = groups.map(group => `
-    <div class="ws-group${group.collapsed ? ' is-collapsed' : ''}" data-group="${escAttr(group.name)}">
+  const activeCwd = centerView === 'terminal' && activeSession ? sessions.get(activeSession)?.cwd || '' : '';
+  el.projectTree.innerHTML = groups.map(group => {
+    const selected = centerView === 'projects' && activeProjectGroup === group.name;
+    return `
+    <div class="ws-group${group.collapsed ? ' is-collapsed' : ''}${selected ? ' is-selected' : ''}" data-group="${escAttr(group.name)}">
       <div class="ws-group-head" role="button" tabindex="0" aria-expanded="${group.collapsed ? 'false' : 'true'}">
-        <svg class="ws-group-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m6 4 4 4-4 4"/></svg>
+        <button class="ws-group-toggle" type="button" aria-label="${group.collapsed ? '展开分组' : '收起分组'}">
+          <svg class="ws-group-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m6 4 4 4-4 4"/></svg>
+        </button>
         <span class="ws-group-name">${esc(group.name)}</span>
         ${group.name !== '未分组' ? '<button class="ws-group-rename" type="button" title="重命名分组" aria-label="重命名分组"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16.5 4.5l3 3M4 20l1-4L16.5 4.5l3 3L8 19l-4 1z"/></svg></button>' : ''}
         <span class="ws-group-count">${group.count}</span>
       </div>
       <div class="ws-group-items">
         ${group.projects.map(p => {
-          const isExpanded = expandedSidebarProjectId === p.id;
           const isCurrent = Boolean(activeCwd && sameProjectCwd(activeCwd, p.localPath));
           const git = sidebarGitSummary(projectGitCache.get(p.localPath));
           const rowTitle = [p.name, p.localPath, git.title].filter(Boolean).join('\n');
           return `
-            <div class="ws-project-item${isExpanded ? ' is-expanded' : ''}${isCurrent ? ' is-current' : ''}" data-id="${escAttr(p.id)}">
+            <div class="ws-project-item${isCurrent ? ' is-current' : ''}" data-id="${escAttr(p.id)}">
               <div class="ws-project-row">
                 <button class="ws-project-main" type="button" title="${escAttr(rowTitle)}">
                   <svg class="ws-project-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M2 4.3c0-.7.5-1.2 1.2-1.2h3.1l1.5 1.8h5c.7 0 1.2.5 1.2 1.2v5.6c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"/></svg>
@@ -434,36 +478,33 @@ function renderWorkspaceProjectTree() {
                   <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
                 </button>
               </div>
-              ${isExpanded ? `
-                <div class="ws-project-cli-drawer">
-                  <span class="card-cli-row" data-cli-id="${escAttr(p.id)}">${cardCliButtonsHtml(p)}</span>
-                  <button class="ws-cli-orchestra" type="button" title="开协作（一个大脑拆活，多个终端动手）" aria-label="开协作">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="7" cy="8" r="2.2"/><circle cx="17" cy="8" r="2.2"/><circle cx="12" cy="16.2" r="2.2"/><path d="M8.8 9.4l2.4 5.2M15.2 9.4l-2.4 5.2"/></svg>
-                  </button>
-                </div>
-              ` : ''}
             </div>
           `;
         }).join('')}
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
 
   el.projectTree.querySelectorAll('.ws-group').forEach(groupEl => {
     const groupName = groupEl.dataset.group;
     const head = groupEl.querySelector('.ws-group-head');
-    const toggle = () => {
-      if (collapsedSidebarGroups.has(groupName)) collapsedSidebarGroups.delete(groupName);
-      else collapsedSidebarGroups.add(groupName);
-      writeCollapsedGroups(localStorage, collapsedSidebarGroups);
+    const toggleExpand = () => {
+      if (expandedSidebarGroups.has(groupName)) expandedSidebarGroups.delete(groupName);
+      else expandedSidebarGroups.add(groupName);
+      writeExpandedGroups(localStorage, expandedSidebarGroups);
       renderWorkspaceProjectTree();
+    };
+    head.querySelector('.ws-group-toggle').onclick = (e) => {
+      e.stopPropagation();
+      toggleExpand();
     };
     head.onclick = (e) => {
       if (e.target.closest('.ws-group-rename') || e.target.closest('.group-rename-input')) return;
-      toggle();
+      selectProjectGroup(groupName);
     };
     head.onkeydown = (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectProjectGroup(groupName); }
     };
     const renameBtn = head.querySelector('.ws-group-rename');
     if (renameBtn) {
@@ -477,15 +518,15 @@ function renderWorkspaceProjectTree() {
   el.projectTree.querySelectorAll('.ws-project-item').forEach(itemEl => {
     const project = projects.find(p => p.id === itemEl.dataset.id);
     if (!project) return;
-    const mainBtn = itemEl.querySelector('.ws-project-main');
-    mainBtn.onclick = () => {
+    itemEl.querySelector('.ws-project-main').onclick = () => {
       const runningId = activeTerminalForProject(project);
-      if (runningId && expandedSidebarProjectId !== project.id) {
+      if (runningId) {
         activateSession(runningId);
         return;
       }
-      expandedSidebarProjectId = expandedSidebarProjectId === project.id ? '' : project.id;
-      renderWorkspaceProjectTree();
+      const tool = defaultCliForProject(project.id, readProjectActivityMap(), installedCliTools(installedCliIds).map(t => t.id));
+      if (tool) void openTerminal(project, tool);
+      else void createSession({ cwd: project.localPath, name: project.name });
     };
     itemEl.querySelector('.ws-project-row').oncontextmenu = (e) => {
       e.preventDefault();
@@ -497,77 +538,216 @@ function renderWorkspaceProjectTree() {
       const r = e.currentTarget.getBoundingClientRect();
       openProjectCtxMenu(project, r.right - 150, r.bottom + 4);
     };
-    itemEl.querySelectorAll('.card-cli-btn').forEach(btn => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        void openTerminal(project, btn.dataset.cmd);
-      };
-    });
-    const orchBtn = itemEl.querySelector('.ws-cli-orchestra');
-    if (orchBtn) {
-      orchBtn.onclick = (e) => {
-        e.stopPropagation();
-        void openOrchestraModal(project);
-      };
-    }
   });
 }
 
-function renderEmptyTerminalStage() {
-  if (!termEl?.emptyStage) return;
-  const empty = sessions.size === 0;
-  termEl.emptyStage.hidden = !empty;
-  if (!empty) return;
-  const recent = recentProjectsForEmptyStage(projects, readProjectActivityMap(), 4);
-  const recentHtml = recent.length
-    ? `<div class="empty-stage-recent">
-        <div class="empty-stage-label">最近项目</div>
-        ${recent.map(p => `
-          <div class="empty-stage-row" data-id="${escAttr(p.id)}">
-            <div class="empty-stage-project" title="${escAttr(p.localPath)}">
-              <strong>${esc(p.name)}</strong>
-              <span>${esc(shortHomePath(p.localPath))}</span>
-            </div>
-            <span class="card-cli-row" data-cli-id="${escAttr(p.id)}">${cardCliButtonsHtml(p)}</span>
-          </div>
-        `).join('')}
-      </div>`
-    : '<p class="empty-stage-sub">还没有项目，先添加目录或扫描导入。</p>';
-  termEl.emptyStage.innerHTML = `
-    <div class="empty-stage-card">
-      <div class="empty-stage-brand">
-        <img src="assets/logo.png" width="32" height="32" alt="" />
-        <div>
-          <h2>Roster</h2>
-          <span>多项目 AI CLI 终端工作台</span>
+function renderProjectsHub() {
+  if (!el.projectsHub || !el.projectsHubList || !el.projectsHubGroups) return;
+  closeProjectCliPicker();
+  const query = el.sidebarFilter?.value || '';
+  const groupCounts = getGroups();
+  const groupEntries = [['all', projects.length], ...Object.entries(groupCounts)];
+  el.projectsHubGroups.innerHTML = groupEntries.map(([name, count]) => {
+    const selected = activeProjectGroup === name;
+    const label = name === 'all' ? '全部' : name;
+    return `<button type="button" class="hub-group-pill${selected ? ' active' : ''}" role="tab" aria-selected="${selected ? 'true' : 'false'}" data-hub-group="${escAttr(name)}"><span>${esc(label)}</span><span class="hub-group-num">${count}</span></button>`;
+  }).join('');
+  el.projectsHubGroups.querySelectorAll('.hub-group-pill').forEach(btn => {
+    btn.onclick = () => selectProjectGroup(btn.dataset.hubGroup);
+  });
+
+  const activityMap = readProjectActivityMap();
+  const installed = installedCliTools(installedCliIds);
+  const installedIds = installed.map(t => t.id);
+  const list = filterProjectsForHub(projects, { group: activeProjectGroup, query, activityMap });
+
+  if (!projects.length) {
+    el.projectsHubList.innerHTML = `
+      <div class="hub-empty">
+        <p>还没有添加项目</p>
+        <div class="hub-empty-actions">
+          <button class="btn btn-primary" type="button" data-hub-empty="add">新建项目</button>
+          <button class="btn btn-default" type="button" data-hub-empty="scan">扫描导入</button>
+          <button class="btn btn-default" type="button" data-hub-empty="blank">空白终端</button>
         </div>
       </div>
-      ${recentHtml}
-      <div class="empty-stage-actions">
-        <button class="btn btn-primary" type="button" data-empty-action="add">新建项目</button>
-        <button class="btn btn-default" type="button" data-empty-action="scan">扫描导入</button>
-        <button class="btn btn-default" type="button" data-empty-action="blank">空白终端</button>
+    `;
+    el.projectsHubList.querySelector('[data-hub-empty="add"]')?.addEventListener('click', () => openModal());
+    el.projectsHubList.querySelector('[data-hub-empty="scan"]')?.addEventListener('click', startScan);
+    el.projectsHubList.querySelector('[data-hub-empty="blank"]')?.addEventListener('click', () => void createSession({}));
+    return;
+  }
+  if (!list.length) {
+    el.projectsHubList.innerHTML = '<div class="hub-empty"><p>没有匹配的项目</p></div>';
+    return;
+  }
+
+  el.projectsHubList.innerHTML = list.map(p => {
+    const runningId = activeTerminalForProject(p);
+    const git = sidebarGitSummary(projectGitCache.get(p.localPath));
+    const defaultCli = defaultCliForProject(p.id, activityMap, installedIds);
+    const defaultLabel = defaultCli ? (CLI_TOOLS.find(t => t.id === defaultCli)?.id || defaultCli) : '终端';
+    const gitHtml = git.kind !== 'none'
+      ? `<span class="hub-git is-${escAttr(git.kind)}" data-hub-git-id="${escAttr(p.id)}" title="${escAttr(git.title)}">`
+        + `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="5" cy="3.5" r="1.5"/><circle cx="11" cy="5.5" r="1.5"/><circle cx="5" cy="12.5" r="1.5"/><path d="M5 5v6M11 7c0 2-1.5 3-6 3"/></svg>`
+        + `<span class="hub-git-branch">${esc(git.branch)}</span>`
+        + (git.dirty > 0 ? `<span class="hub-git-dirty">●${git.dirty}</span>` : '<span class="hub-git-clean">✓</span>')
+        + `</span>`
+      : `<span class="hub-git is-none" data-hub-git-id="${escAttr(p.id)}"></span>`;
+    return `
+      <div class="hub-row${runningId ? ' is-running' : ''}" data-id="${escAttr(p.id)}">
+        <div class="hub-row-main">
+          <div class="hub-row-title">
+            <strong class="hub-row-name">${esc(p.name)}</strong>
+            ${activeProjectGroup === 'all' && p.group ? `<span class="hub-row-group">${esc(p.group)}</span>` : ''}
+            ${runningId ? '<span class="hub-row-live">运行中</span>' : ''}
+          </div>
+          <div class="hub-row-path" title="${escAttr(p.localPath)}">${esc(shortHomePath(p.localPath))}</div>
+        </div>
+        <div class="hub-row-git">${gitHtml}</div>
+        <div class="hub-row-ops">
+          <div class="hub-row-hover-actions">
+            <button class="hub-icon-btn ws-cli-orchestra" type="button" title="开协作" aria-label="开协作">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="7" cy="8" r="2.2"/><circle cx="17" cy="8" r="2.2"/><circle cx="12" cy="16.2" r="2.2"/><path d="M8.8 9.4l2.4 5.2M15.2 9.4l-2.4 5.2"/></svg>
+            </button>
+            <button class="hub-icon-btn" type="button" data-hub-action="edit" title="编辑项目" aria-label="编辑项目">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M16.5 4.5l3 3M4 20l1-4L16.5 4.5l3 3L8 19l-4 1z"/></svg>
+            </button>
+            <button class="hub-icon-btn" type="button" data-hub-action="more" title="更多操作" aria-label="更多操作">
+              <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
+            </button>
+          </div>
+          <div class="ws-cli-split">
+            <button class="ws-cli-split-main" type="button" data-cmd="${escAttr(defaultCli)}" title="${defaultCli ? `打开 ${escAttr(defaultLabel)}` : '打开空白终端'}">
+              ${defaultCli ? `<i class="ws-cli-dot tool-${escAttr(defaultCli)}" aria-hidden="true"></i>` : ''}
+              <span>${esc(defaultLabel)}</span>
+            </button>
+            ${installed.length > 0 ? `<button class="ws-cli-split-caret" type="button" title="选择其他 CLI" aria-label="选择其他 CLI" aria-haspopup="menu">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
+            </button>` : ''}
+          </div>
+        </div>
       </div>
-    </div>
-  `;
-  termEl.emptyStage.querySelectorAll('.card-cli-btn').forEach(btn => {
-    const row = btn.closest('.card-cli-row[data-cli-id]');
-    const project = projects.find(p => p.id === row?.dataset.cliId);
+    `;
+  }).join('');
+
+  el.projectsHubList.querySelectorAll('.hub-row').forEach(rowEl => {
+    const project = projects.find(p => p.id === rowEl.dataset.id);
     if (!project) return;
-    btn.onclick = (e) => {
+    rowEl.oncontextmenu = (e) => {
+      if (e.target.closest('.card-cli-btn')) return;
+      e.preventDefault();
+      openProjectCtxMenu(project, e.clientX, e.clientY);
+    };
+    rowEl.querySelector('.hub-row-main').onclick = () => {
+      const runningId = activeTerminalForProject(project);
+      if (runningId) { activateSession(runningId); return; }
+      const mainBtn = rowEl.querySelector('.ws-cli-split-main');
+      mainBtn?.click();
+    };
+    rowEl.querySelector('.ws-cli-split-main').onclick = (e) => {
       e.stopPropagation();
-      void openTerminal(project, btn.dataset.cmd);
+      const cmd = e.currentTarget.dataset.cmd;
+      if (cmd) void openTerminal(project, cmd);
+      else void createSession({ cwd: project.localPath, name: project.name });
+    };
+    const caret = rowEl.querySelector('.ws-cli-split-caret');
+    if (caret) {
+      caret.onclick = (e) => {
+        e.stopPropagation();
+        openProjectCliPicker(project, e.currentTarget);
+      };
+    }
+    rowEl.querySelector('.ws-cli-orchestra').onclick = (e) => {
+      e.stopPropagation();
+      void openOrchestraModal(project);
+    };
+    rowEl.querySelector('[data-hub-action="edit"]').onclick = (e) => {
+      e.stopPropagation();
+      openModal(project);
+    };
+    rowEl.querySelector('[data-hub-action="more"]').onclick = (e) => {
+      e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      openProjectCtxMenu(project, r.right - 150, r.bottom + 4);
     };
   });
-  termEl.emptyStage.querySelector('[data-empty-action="add"]')?.addEventListener('click', () => openModal());
-  termEl.emptyStage.querySelector('[data-empty-action="scan"]')?.addEventListener('click', startScan);
-  termEl.emptyStage.querySelector('[data-empty-action="blank"]')?.addEventListener('click', () => void createSession({}));
+}
+
+let projectCliPickerProjectId = '';
+function openProjectCliPicker(project, anchorEl) {
+  const picker = el.projectCliPicker;
+  if (!picker) return;
+  if (picker.classList.contains('active') && projectCliPickerProjectId === project.id) {
+    closeProjectCliPicker();
+    return;
+  }
+  closeProjectCtxMenu();
+  closeCliLaunchMenu();
+  projectCliPickerProjectId = project.id;
+  const tools = installedCliTools(installedCliIds);
+  const last = normalizeCliToolName(getProjectActivity(project.id)?.cli);
+  picker.innerHTML = `<div class="card-cli-row" data-cli-id="${escAttr(project.id)}">`
+    + tools.map(tool => {
+      const variants = cliLaunchVariants(tool.id);
+      const hint = variants.length ? `（右键可选${variants.map(v => v.label).join('、')}）` : '';
+      return `<div class="picker-cli-row">`
+        + `<button type="button" class="card-cli-btn picker-cli-btn${tool.id === last ? ' is-recent' : ''}" data-cmd="${escAttr(tool.id)}"${variants.length ? ' data-variants="1"' : ''} title="打开 ${escAttr(tool.label)}${escAttr(hint)}">`
+        + `<i class="ws-cli-dot tool-${escAttr(tool.id)}" aria-hidden="true"></i>`
+        + `<span class="picker-cli-name">${esc(tool.label)}</span>`
+        + `<span class="picker-cli-cmd">${esc(tool.id)}</span>`
+        + `</button>`
+        + variants.map(v => `<button type="button" class="picker-cli-variant${v.danger ? ' is-danger' : ''}" data-variant-cmd="${escAttr(`${tool.id} ${v.args}`)}" title="${escAttr(v.label)}">${esc(v.label)}</button>`).join('')
+        + `</div>`;
+    }).join('')
+    + `</div>`
+    + `<div class="picker-cli-sep"></div>`
+    + `<button type="button" class="picker-cli-extra" data-picker-extra="blank">空白终端</button>`;
+  picker.classList.add('active');
+  const rect = anchorEl.getBoundingClientRect();
+  const pw = picker.offsetWidth || 220;
+  const ph = picker.offsetHeight || 240;
+  const left = Math.max(8, Math.min(rect.right - pw, window.innerWidth - pw - 8));
+  const top = rect.bottom + ph + 10 > window.innerHeight
+    ? Math.max(8, rect.top - ph - 6)
+    : rect.bottom + 6;
+  picker.style.left = `${left}px`;
+  picker.style.top = `${top}px`;
+
+  picker.querySelectorAll('.card-cli-btn').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const cmd = btn.dataset.cmd;
+      closeProjectCliPicker();
+      void openTerminal(project, cmd);
+    };
+  });
+  picker.querySelectorAll('.picker-cli-variant').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const cmd = btn.dataset.variantCmd;
+      closeProjectCliPicker();
+      void openTerminal(project, cmd);
+    };
+  });
+  picker.querySelector('[data-picker-extra="blank"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeProjectCliPicker();
+    void createSession({ cwd: project.localPath, name: project.name });
+  });
+}
+
+function closeProjectCliPicker() {
+  if (!el.projectCliPicker) return;
+  el.projectCliPicker.classList.remove('active');
+  projectCliPickerProjectId = '';
 }
 
 let projectCtxTarget = null;
 function openProjectCtxMenu(project, x, y) {
   closeTreeCtx();
   closeCliLaunchMenu();
+  closeProjectCliPicker();
   projectCtxTarget = project;
   const menu = el.projectCtxMenu;
   if (!menu) return;
@@ -606,10 +786,11 @@ function startRenameGroup(groupEl, oldName) {
     if (save && newName && newName !== oldName) {
       try {
         await invoke('rename_group', { old: oldName, new: newName });
-        if (collapsedSidebarGroups.has(oldName)) {
-          collapsedSidebarGroups.delete(oldName);
-          collapsedSidebarGroups.add(newName);
-          writeCollapsedGroups(localStorage, collapsedSidebarGroups);
+        if (activeProjectGroup === oldName) activeProjectGroup = newName;
+        if (expandedSidebarGroups.has(oldName)) {
+          expandedSidebarGroups.delete(oldName);
+          expandedSidebarGroups.add(newName);
+          writeExpandedGroups(localStorage, expandedSidebarGroups);
         }
         await load();
         return;
@@ -717,19 +898,9 @@ function openCliLaunchMenu(project, toolId, x, y) {
 }
 
 function paintCardCliRows() {
-  // 卡片重绘时收掉可能还开着的启动档菜单，免得菜单指向已被替换的按钮。
+  // 重绘时收掉可能还开着的启动档菜单，并刷新项目总览里的默认 CLI 分体按钮。
   closeCliLaunchMenu();
-  document.querySelectorAll('.card-cli-row[data-cli-id]').forEach(row => {
-    const project = projects.find(item => item.id === row.dataset.cliId);
-    if (!project) return;
-    row.innerHTML = cardCliButtonsHtml(project);
-    row.querySelectorAll('.card-cli-btn').forEach(btn => {
-      btn.onclick = event => {
-        event.stopPropagation();
-        void openTerminal(project, btn.dataset.cmd);
-      };
-    });
-  });
+  if (centerView === 'projects') renderProjectsHub();
 }
 
 // 卡片色标的右键**必须走委托**：`render()` 会重建整列卡片、`paintCardCliRows()` 会重画每一行，
@@ -2004,6 +2175,7 @@ async function refreshGitStatus() {
       const btn = dot.closest('.ws-project-main');
       if (btn) btn.title = [project.name, project.localPath, summary.title].filter(Boolean).join('\n');
     });
+    if (centerView === 'projects') renderProjectsHub();
   } catch (e) {
     /* git 不可用就不显示徽标 */
   } finally {
@@ -2082,6 +2254,7 @@ function bind() {
     closeOrchestraModal();
     closeProxyModal();
     closeProjectCtxMenu();
+    closeProjectCliPicker();
   };
 
   el.proxyEntry.onclick = () => void openProxyModal();
@@ -2107,6 +2280,8 @@ function bind() {
 
   // 工作区侧栏与内置终端
   termEl.sidebarBtn.onclick = () => setSidebarOpen(!sidebarOpen);
+  termEl.projectsTab.onclick = () => setCenterView('projects');
+  el.allProjectsBtn.onclick = () => selectProjectGroup('all');
   termEl.newBtn.onclick = () => createSession({});
   termEl.bellBtn.onclick = toggleNotify;
   applyBellState();
@@ -2126,9 +2301,10 @@ function bind() {
     };
   });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#project-context-menu') && !e.target.closest('.ws-project-more')) closeProjectCtxMenu();
+    if (!e.target.closest('#project-context-menu') && !e.target.closest('.ws-project-more') && !e.target.closest('[data-hub-action="more"]')) closeProjectCtxMenu();
+    if (!e.target.closest('#project-cli-picker') && !e.target.closest('.ws-cli-split-caret')) closeProjectCliPicker();
   });
-  document.addEventListener('scroll', closeProjectCtxMenu, true);
+  document.addEventListener('scroll', () => { closeProjectCtxMenu(); closeProjectCliPicker(); }, true);
   termEl.handoffBtn.onclick = event => {
     event.stopPropagation();
     if (el.sessionHandoff.classList.contains('active')) closeSessionHandoff();
@@ -2227,7 +2403,6 @@ function bind() {
   });
   // 终端字号快捷键与 ⌘/Ctrl + K 聚焦搜索（capture 阶段抢在 xterm 之前）
   document.addEventListener('keydown', (e) => {
-    if (!developerTerminalVisible()) return;
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     if (e.key === 'k' || e.key === 'K') {
       e.preventDefault();
@@ -2236,6 +2411,7 @@ function bind() {
       el.sidebarFilter?.select();
       return;
     }
+    if (!developerTerminalVisible()) return;
     if (e.key === '=' || e.key === '+') { e.preventDefault(); setTermFontSize(currentFontSize + 1); }
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); setTermFontSize(currentFontSize - 1); }
     else if (e.key === '0') { e.preventDefault(); setTermFontSize(TERM_FONT_DEFAULT); }
@@ -2725,6 +2901,7 @@ const termEl = {
   dock: $('terminal-dock'),
   backdrop: $('terminal-theme-backdrop'),
   sidebarBtn: $('terminal-sidebar-btn'),
+  projectsTab: $('terminal-projects-tab'),
   nav: $('term-project-nav'),
   navSplitter: $('term-nav-splitter'),
   runningSection: $('term-running-section'),
@@ -2733,7 +2910,6 @@ const termEl = {
   switcherBtn: $('terminal-switcher-btn'),
   switcherCount: document.querySelector('#terminal-switcher-btn .switcher-count'),
   bodies: $('terminal-bodies'),
-  emptyStage: $('terminal-empty-stage'),
   characterStage: $('terminal-character-stage'),
   newBtn: $('terminal-new-btn'),
   treeBtn: $('terminal-tree-btn'),
@@ -3449,7 +3625,10 @@ const terminalProjectNav = createTerminalProjectNav({
   count: $('term-project-nav-count'),
   getRows: terminalNavigationRows,
   activate: id => activateSession(id),
-  onFilterChange: () => renderWorkspaceProjectTree(),
+  onFilterChange: () => {
+    renderWorkspaceProjectTree();
+    if (centerView === 'projects') renderProjectsHub();
+  },
 });
 const terminalSwitcher = createTerminalSwitcher({
   button: termEl.switcherBtn,
@@ -4197,7 +4376,7 @@ function attachSessionWebgl(session) {
 // 只给当前可见的纯色终端窗格（最多 1–4 个）持有 WebGL 上下文，隐藏到后台的标签
 // 立刻释放，避免多标签同时占满 WKWebView GPU 上下文导致纹理图集失效、字符变空白。
 function syncVisibleSessionWebgl({ forceClearAtlas = false } = {}) {
-  const dockActive = Boolean(termEl?.dock?.classList?.contains('active'));
+  const dockActive = Boolean(termEl?.dock?.classList?.contains('active')) && centerView === 'terminal';
   const appView = document.documentElement?.dataset?.appView || 'developer';
   const hasImageTheme = shouldUseTransparentTerminal(currentThemeDef);
   const visibleIds = visibleTerminalSessionIds(terminalPaneAssignments);
@@ -5642,8 +5821,7 @@ function openDock() {
   termEl.dock.classList.add('active', 'maximized');
   characterTheme.setDockOpen(true);
   workspaceController?.setDockOpen(true);
-  renderEmptyTerminalStage();
-  syncVisibleSessionWebgl({ forceClearAtlas: true });
+  setCenterView(sessions.size > 0 ? 'terminal' : 'projects');
   requestAnimationFrame(() => applySessionRailHeight());
   scheduleFitVisibleSessions();
 }
@@ -5659,13 +5837,13 @@ function collapseDock() {
   closeFontMenu();
   closeSessionHandoff(false);
   closeProjectCtxMenu();
-  renderEmptyTerminalStage();
-  syncVisibleSessionWebgl();
+  closeProjectCliPicker();
+  setCenterView('projects');
 }
 
 function updateFabBadge() {
   ensureActiveTabVisible();
-  renderEmptyTerminalStage();
+  if (centerView === 'projects') renderProjectsHub();
   renderWorkspaceProjectTree();
 }
 
@@ -5908,6 +6086,7 @@ function activateSession(id, force = false, onActivated = null) {
   activeSession = selected.activeSessionId;
   s.tabLastUsed = ++tabUseSequence;
   closePreview(true);
+  if (centerView !== 'terminal') setCenterView('terminal');
   if (rootChanged) renderTree(s.cwd);
   else refreshSessionRailView();
   renderTerminalPaneLayout();
