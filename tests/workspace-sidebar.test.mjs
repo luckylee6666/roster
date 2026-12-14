@@ -105,8 +105,15 @@ test('深色项目总览视图、单行分体 CLI 按钮与顶栏项目标签已
   assert.match(html, /id="projects-hub"/);
   assert.match(html, /id="project-cli-picker"/);
   assert.match(html, /id="project-context-menu"/);
+  assert.match(html, /id="project-ctx-cli-bar"/);
+  assert.match(html, /id="term-tab-context-menu"/);
   assert.match(main, /function setCenterView\(/);
   assert.match(main, /function renderProjectsHub\(/);
   assert.match(main, /function openProjectCliPicker\(/);
+  assert.match(main, /function openTermTabCtxMenu\(/);
+  assert.match(main, /function splitProjectSessions\(/);
+  assert.match(main, /function openSessionInSplitPane\(/);
+  assert.match(main, /function jumpToNextAttentionSession\(/);
+  assert.match(main, /function confirmCloseSessions\(/);
   assert.match(main, /e\.key === 'k' \|\| e\.key === 'K'/);
 });
