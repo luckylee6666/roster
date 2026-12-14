@@ -2044,11 +2044,7 @@ async fn preview_session_handoff(
 }
 
 #[tauri::command]
-async fn delete_project_session(
-    path: String,
-    tool: String,
-    id: String,
-) -> Result<(), String> {
+async fn delete_project_session(path: String, tool: String, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         project_sessions::delete_project_session(&path, &tool, &id)
     })

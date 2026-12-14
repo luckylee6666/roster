@@ -1376,9 +1376,8 @@ fn open_codex_session_file(
     if !entry.is_file() || entry.file_type().is_symlink() {
         return Err("找不到这个 Codex 会话".into());
     }
-    let mut file =
-        crate::safe_file::open_project_regular_file(&canonical_parent, &canonical_path)
-            .map_err(|_| "找不到这个 Codex 会话".to_string())?;
+    let mut file = crate::safe_file::open_project_regular_file(&canonical_parent, &canonical_path)
+        .map_err(|_| "找不到这个 Codex 会话".to_string())?;
     if !file
         .metadata()
         .map_err(|_| "找不到这个 Codex 会话".to_string())?
@@ -6064,9 +6063,15 @@ mod tests {
             .find(|group| group.tool == "opencode")
             .expect("应当列出 OpenCode v2 会话");
         let ids: Vec<_> = opencode.sessions.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, vec!["ses_v2_new", "ses_v2_untitled", "ses_v2_migrated"]);
+        assert_eq!(
+            ids,
+            vec!["ses_v2_new", "ses_v2_untitled", "ses_v2_migrated"]
+        );
         assert_eq!(opencode.sessions[0].title, "项目目录迁移源头辨认");
-        assert_eq!(opencode.sessions[0].budget.band, crate::session_budget::BAND_OK);
+        assert_eq!(
+            opencode.sessions[0].budget.band,
+            crate::session_budget::BAND_OK
+        );
         assert!(
             !opencode.sessions[0].budget.blocks,
             "git snapshot 元数据不能把正常 v2 会话误判为超窗拦截"
@@ -6187,10 +6192,18 @@ mod tests {
 
         let connection = rusqlite::Connection::open(&db).unwrap();
         let v2_left: i64 = connection
-            .query_row("SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_del'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_del'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         let legacy_left: i64 = connection
-            .query_row("SELECT COUNT(*) FROM session WHERE id = 'ses_v2_del'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM session WHERE id = 'ses_v2_del'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         let msgs_left: i64 = connection
             .query_row("SELECT COUNT(*) FROM session_message", [], |row| row.get(0))
@@ -6199,10 +6212,17 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM session_part", [], |row| row.get(0))
             .unwrap();
         let other_left: i64 = connection
-            .query_row("SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_other'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM session_v2 WHERE id = 'ses_v2_other'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(v2_left, 0);
-        assert_eq!(legacy_left, 0, "迁移前留在旧 session 表的同 ID 副本也应一并清理");
+        assert_eq!(
+            legacy_left, 0,
+            "迁移前留在旧 session 表的同 ID 副本也应一并清理"
+        );
         assert_eq!(msgs_left, 0, "v2 消息表应级联删除");
         assert_eq!(parts_left, 0, "v2 部件表应级联删除");
         assert_eq!(other_left, 1, "其他项目会话不得被删");
