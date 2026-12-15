@@ -97,7 +97,13 @@ import { createProjectVideoPreview } from './video-preview.js';
 import { createTerminalInputBuffer } from './terminal-input-buffer.js';
 import { scrollOffsetForActiveTab, terminalTabsOverflowState, visibleTerminalTabIds } from './terminal-tabs-utils.js';
 import { createTerminalSwitcher } from './terminal-switcher.js';
-import { createTerminalProjectNav } from './terminal-project-nav.js';
+import {
+  adjacentSessionId,
+  createTerminalProjectNav,
+  nextAttentionSessionId,
+  runningGroupContextTarget,
+  sessionsForProjectSplit,
+} from './terminal-project-nav.js';
 import {
   SIDEBAR_WIDTH_KEY,
   clampSidebarWidth,
@@ -120,11 +126,13 @@ import {
   shouldCloseShellScriptPreview,
 } from './shell-script-utils.js';
 import {
+  assignSideBySidePane,
   closeTerminalPaneSession,
   normalizeTerminalPaneLayout,
   reconcileTerminalPanes,
   removeTerminalPaneSession,
   selectTerminalPaneSession,
+  splitLayoutForSessionCount,
   terminalPaneArrangement,
   terminalSessionIdAtPoint,
   visibleTerminalSessionIds,
@@ -263,6 +271,9 @@ const el = {
   scanImportBtn: $('scan-import-btn'),
   treeCtxMenu: $('tree-context-menu'),
   projectCtxMenu: $('project-context-menu'),
+  projectCtxCliBar: $('project-ctx-cli-bar'),
+  projectCtxCliSep: $('project-ctx-cli-sep'),
+  termTabCtxMenu: $('term-tab-context-menu'),
 };
 
 let sharedMemoryController = null;
@@ -282,6 +293,7 @@ function setCenterView(view) {
   }
   if (el.projectsHub) el.projectsHub.hidden = next !== 'projects';
   closeProjectCliPicker();
+  closeTermTabCtxMenu();
   if (next === 'projects') {
     projectVideoPreview.pause();
     renderProjectsHub();
@@ -675,42 +687,141 @@ function renderProjectsHub() {
 }
 
 let projectCliPickerProjectId = '';
-function openProjectCliPicker(project, anchorEl) {
+let projectCliPickerContextLine = null;
+function openProjectCliPicker(project, anchorOrPoint, options = {}) {
   const picker = el.projectCliPicker;
-  if (!picker) return;
-  if (picker.classList.contains('active') && projectCliPickerProjectId === project.id) {
+  if (!picker || !project) return;
+  const fromRunningRow = Boolean(options.fromRunningRow);
+  const isAnchor = Boolean(anchorOrPoint && typeof anchorOrPoint.getBoundingClientRect === 'function');
+  if (!fromRunningRow && isAnchor && picker.classList.contains('active') && projectCliPickerProjectId === project.id) {
     closeProjectCliPicker();
     return;
   }
   closeProjectCtxMenu();
+  closeTermTabCtxMenu();
   closeCliLaunchMenu();
-  projectCliPickerProjectId = project.id;
+  if (projectCliPickerContextLine) {
+    projectCliPickerContextLine.classList.remove('is-context-open');
+    projectCliPickerContextLine = null;
+  }
+  const wasOpen = picker.classList.contains('active');
+  projectCliPickerProjectId = project.id || '';
+  if (options.contextLine) {
+    projectCliPickerContextLine = options.contextLine;
+    projectCliPickerContextLine.classList.add('is-context-open');
+  }
+  if (installedCliIds === null) void refreshInstalledClis();
   const tools = installedCliTools(installedCliIds);
-  const last = normalizeCliToolName(getProjectActivity(project.id)?.cli);
-  picker.innerHTML = `<div class="card-cli-row" data-cli-id="${escAttr(project.id)}">`
-    + tools.map(tool => {
-      const variants = cliLaunchVariants(tool.id);
-      const hint = variants.length ? `（右键可选${variants.map(v => v.label).join('、')}）` : '';
-      return `<div class="picker-cli-row">`
-        + `<button type="button" class="card-cli-btn picker-cli-btn${tool.id === last ? ' is-recent' : ''}" data-cmd="${escAttr(tool.id)}"${variants.length ? ' data-variants="1"' : ''} title="打开 ${escAttr(tool.label)}${escAttr(hint)}">`
-        + `<i class="ws-cli-dot tool-${escAttr(tool.id)}" aria-hidden="true"></i>`
-        + `<span class="picker-cli-name">${esc(tool.label)}</span>`
-        + `<span class="picker-cli-cmd">${esc(tool.id)}</span>`
-        + `</button>`
-        + variants.map(v => `<button type="button" class="picker-cli-variant${v.danger ? ' is-danger' : ''}" data-variant-cmd="${escAttr(`${tool.id} ${v.args}`)}" title="${escAttr(v.label)}">${esc(v.label)}</button>`).join('')
-        + `</div>`;
-    }).join('')
-    + `</div>`
+  const last = project.id ? normalizeCliToolName(getProjectActivity(project.id)?.cli) : '';
+  const runningToolCounts = options.runningToolCounts instanceof Map ? options.runningToolCounts : null;
+  const registeredProject = options.registeredProject || (project.id ? project : null);
+  const contextRow = options.contextRow || null;
+  const splitIds = fromRunningRow ? sessionsForProjectSplit(options.group, contextRow?.id || '') : [];
+  const groupSessionIds = fromRunningRow
+    ? (options.group?.allRows || options.group?.rows || []).map(item => item?.id).filter(id => id && sessions.has(id))
+    : [];
+  const heading = String(options.heading || '').trim();
+  const headerHtml = heading
+    ? `<div class="picker-cli-head"><span class="picker-cli-head-title" title="${escAttr(heading)}">${esc(heading)}</span><span class="picker-cli-head-tag">新增会话</span></div>`
+    : '';
+  const cliListHtml = tools.length
+    ? `<div class="card-cli-row" data-cli-id="${escAttr(project.id || '')}">`
+      + tools.map(tool => {
+        const variants = cliLaunchVariants(tool.id);
+        const runningCount = runningToolCounts?.get(tool.id) || 0;
+        const forceNew = fromRunningRow && runningCount > 0;
+        const hint = variants.length && !fromRunningRow ? `（右键可选${variants.map(v => v.label).join('、')}）` : '';
+        const actionTitle = forceNew
+          ? `新开一个 ${tool.label}`
+          : `打开 ${tool.label}${hint}`;
+        const rightMeta = runningCount > 0
+          ? `<span class="picker-cli-running">${runningCount > 1 ? `已开 ${runningCount}` : '已开'}</span>`
+          : `<span class="picker-cli-cmd">${esc(tool.id)}</span>`;
+        return `<div class="picker-cli-row">`
+          + `<button type="button" class="card-cli-btn picker-cli-btn${tool.id === last ? ' is-recent' : ''}${runningCount > 0 ? ' is-running' : ''}" data-cmd="${escAttr(tool.id)}"${forceNew ? ' data-force-new="1"' : ''}${variants.length ? ' data-variants="1"' : ''} title="${escAttr(actionTitle)}">`
+          + `<i class="ws-cli-dot tool-${escAttr(tool.id)}" aria-hidden="true"></i>`
+          + `<span class="picker-cli-name">${esc(tool.label)}</span>`
+          + rightMeta
+          + `</button>`
+          + variants.map(v => {
+            const shortLabel = String(v.label || '').split(/[（(]/)[0] || v.label;
+            return `<button type="button" class="picker-cli-variant${v.danger ? ' is-danger' : ''}" data-variant-cmd="${escAttr(`${tool.id} ${v.args}`)}"${fromRunningRow || runningCount > 0 ? ' data-force-new="1"' : ''} title="${escAttr(v.label)}">${esc(shortLabel)}</button>`;
+          }).join('')
+          + `</div>`;
+      }).join('')
+      + `</div>`
+    : `<div class="picker-cli-empty">未检测到已安装的 CLI</div>`;
+  const extraParts = [
+    `<button type="button" class="picker-cli-extra" data-picker-extra="blank">`
+      + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h3.5"/></svg>`
+      + `<span>空白终端</span></button>`,
+  ];
+  if (fromRunningRow && splitIds.length >= 2) {
+    extraParts.push(
+      `<button type="button" class="picker-cli-extra" data-picker-extra="split">`
+        + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/></svg>`
+        + `<span>并排分屏（${splitIds.length}）</span></button>`,
+    );
+  }
+  if (fromRunningRow && registeredProject) {
+    extraParts.push(
+      `<button type="button" class="picker-cli-extra" data-picker-extra="orchestra">`
+        + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="7" cy="8" r="2.2"/><circle cx="17" cy="8" r="2.2"/><circle cx="12" cy="16.2" r="2.2"/><path d="M8.8 9.4l2.4 5.2M15.2 9.4l-2.4 5.2"/></svg>`
+        + `<span>开协作</span></button>`,
+    );
+  }
+  if (fromRunningRow && project.localPath) {
+    extraParts.push(
+      `<button type="button" class="picker-cli-extra" data-picker-extra="folder">`
+        + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>`
+        + `<span>打开文件夹</span></button>`,
+    );
+  }
+  const dangerParts = [];
+  if (fromRunningRow && contextRow?.id) {
+    const closeSuffix = options.group?.counts?.get(contextRow.tool) > 1 ? ` ${contextRow.index}` : '';
+    const closeLabel = `${contextRow.tool || '终端'}${closeSuffix}`;
+    dangerParts.push(
+      `<button type="button" class="picker-cli-extra is-danger" data-picker-extra="close-session">`
+        + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 18L18 6M6 6l12 12"/></svg>`
+        + `<span>关闭 ${esc(closeLabel)}</span></button>`,
+    );
+  }
+  if (fromRunningRow && groupSessionIds.length >= 2) {
+    dangerParts.push(
+      `<button type="button" class="picker-cli-extra is-danger" data-picker-extra="close-group">`
+        + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 9.5l6 5M15 9.5l-6 5"/></svg>`
+        + `<span>关闭该项目全部（${groupSessionIds.length}）</span></button>`,
+    );
+  }
+  const closeRowHtml = dangerParts.length
+    ? `<div class="picker-cli-sep"></div>${dangerParts.join('')}`
+    : '';
+  picker.innerHTML = headerHtml
+    + cliListHtml
     + `<div class="picker-cli-sep"></div>`
-    + `<button type="button" class="picker-cli-extra" data-picker-extra="blank">空白终端</button>`;
+    + extraParts.join('')
+    + closeRowHtml;
   picker.classList.add('active');
-  const rect = anchorEl.getBoundingClientRect();
-  const pw = picker.offsetWidth || 220;
+  if (!wasOpen) void workspaceController?.setFloatingUiOpen('project-cli-picker', true);
+  const pw = picker.offsetWidth || 224;
   const ph = picker.offsetHeight || 240;
-  const left = Math.max(8, Math.min(rect.right - pw, window.innerWidth - pw - 8));
-  const top = rect.bottom + ph + 10 > window.innerHeight
-    ? Math.max(8, rect.top - ph - 6)
-    : rect.bottom + 6;
+  let left = 8;
+  let top = 8;
+  if (isAnchor) {
+    const rect = anchorOrPoint.getBoundingClientRect();
+    left = Math.max(8, Math.min(rect.right - pw, window.innerWidth - pw - 8));
+    top = rect.bottom + ph + 10 > window.innerHeight
+      ? Math.max(8, rect.top - ph - 6)
+      : rect.bottom + 6;
+  } else {
+    const px = Number(anchorOrPoint?.x) || 8;
+    const py = Number(anchorOrPoint?.y) || 8;
+    left = Math.max(8, Math.min(px + 2, window.innerWidth - pw - 8));
+    top = py + ph + 8 > window.innerHeight
+      ? Math.max(8, py - ph - 4)
+      : Math.max(8, py + 2);
+  }
   picker.style.left = `${left}px`;
   picker.style.top = `${top}px`;
 
@@ -718,29 +829,68 @@ function openProjectCliPicker(project, anchorEl) {
     btn.onclick = (e) => {
       e.stopPropagation();
       const cmd = btn.dataset.cmd;
+      const forceNew = btn.dataset.forceNew === '1';
       closeProjectCliPicker();
-      void openTerminal(project, cmd);
+      void openTerminal(project, cmd, { forceNew });
     };
   });
   picker.querySelectorAll('.picker-cli-variant').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
       const cmd = btn.dataset.variantCmd;
+      const forceNew = btn.dataset.forceNew === '1';
       closeProjectCliPicker();
-      void openTerminal(project, cmd);
+      void openTerminal(project, cmd, { forceNew });
     };
   });
   picker.querySelector('[data-picker-extra="blank"]')?.addEventListener('click', (e) => {
     e.stopPropagation();
     closeProjectCliPicker();
-    void createSession({ cwd: project.localPath, name: project.name });
+    void createSession({ cwd: project.localPath || '', name: project.name || '' });
+  });
+  picker.querySelector('[data-picker-extra="split"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeProjectCliPicker();
+    splitProjectSessions(splitIds);
+  });
+  picker.querySelector('[data-picker-extra="orchestra"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeProjectCliPicker();
+    if (registeredProject) void openOrchestraModal(registeredProject);
+  });
+  picker.querySelector('[data-picker-extra="folder"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeProjectCliPicker();
+    if (project.localPath) {
+      invoke('open_folder', { path: project.localPath }).catch(err => msg('打开失败: ' + err, 'error'));
+    }
+  });
+  picker.querySelector('[data-picker-extra="close-session"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeProjectCliPicker();
+    if (contextRow?.id) confirmCloseSession(contextRow.id);
+  });
+  picker.querySelector('[data-picker-extra="close-group"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeProjectCliPicker();
+    confirmCloseSessions(groupSessionIds, {
+      title: '关闭该项目全部终端',
+      scopeLabel: `「${heading || project.name || '该项目'}」下的 ${groupSessionIds.length} 个终端`,
+    });
   });
 }
 
 function closeProjectCliPicker() {
   if (!el.projectCliPicker) return;
+  const wasOpen = el.projectCliPicker.classList.contains('active');
   el.projectCliPicker.classList.remove('active');
   projectCliPickerProjectId = '';
+  if (projectCliPickerContextLine) {
+    projectCliPickerContextLine.classList.remove('is-context-open');
+    projectCliPickerContextLine = null;
+  }
+  document.querySelectorAll('.term-project-line.is-context-open').forEach(node => node.classList.remove('is-context-open'));
+  if (wasOpen) void workspaceController?.setFloatingUiOpen('project-cli-picker', false);
 }
 
 let projectCtxTarget = null;
@@ -748,19 +898,122 @@ function openProjectCtxMenu(project, x, y) {
   closeTreeCtx();
   closeCliLaunchMenu();
   closeProjectCliPicker();
+  closeTermTabCtxMenu();
   projectCtxTarget = project;
   const menu = el.projectCtxMenu;
   if (!menu) return;
+  const wasOpen = menu.classList.contains('active');
+  if (el.projectCtxCliBar && el.projectCtxCliSep) {
+    if (installedCliIds === null) void refreshInstalledClis();
+    const tools = installedCliTools(installedCliIds);
+    const last = normalizeCliToolName(getProjectActivity(project.id)?.cli);
+    if (tools.length) {
+      el.projectCtxCliBar.hidden = false;
+      el.projectCtxCliSep.hidden = false;
+      el.projectCtxCliBar.innerHTML = `<div class="card-cli-row" data-cli-id="${escAttr(project.id)}">`
+        + tools.map(tool => {
+          const variants = cliLaunchVariants(tool.id);
+          const hint = variants.length ? `；右键可选${variants.map(v => v.label).join('、')}` : '';
+          return `<button type="button" class="card-cli-btn ctx-cli-pill${tool.id === last ? ' is-recent' : ''}" data-cmd="${escAttr(tool.id)}"${variants.length ? ' data-variants="1"' : ''} title="用 ${escAttr(tool.label)} 打开${escAttr(hint)}">`
+            + `<i class="ws-cli-dot tool-${escAttr(tool.id)}" aria-hidden="true"></i>`
+            + `<span>${esc(tool.id)}</span>`
+            + `</button>`;
+        }).join('')
+        + `</div>`;
+      el.projectCtxCliBar.querySelectorAll('.ctx-cli-pill').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const cmd = btn.dataset.cmd;
+          closeProjectCtxMenu();
+          void openTerminal(project, cmd);
+        };
+      });
+    } else {
+      el.projectCtxCliBar.hidden = true;
+      el.projectCtxCliSep.hidden = true;
+      el.projectCtxCliBar.innerHTML = '';
+    }
+  }
   menu.classList.add('active');
-  const w = menu.offsetWidth || 160;
-  const h = menu.offsetHeight || 190;
+  if (!wasOpen) void workspaceController?.setFloatingUiOpen('project-ctx-menu', true);
+  const w = menu.offsetWidth || 200;
+  const h = menu.offsetHeight || 220;
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
 }
 function closeProjectCtxMenu() {
   if (!el.projectCtxMenu) return;
+  const wasOpen = el.projectCtxMenu.classList.contains('active');
   el.projectCtxMenu.classList.remove('active');
   projectCtxTarget = null;
+  if (wasOpen) void workspaceController?.setFloatingUiOpen('project-ctx-menu', false);
+}
+
+function sameProjectSplitIdsForSession(id) {
+  const session = sessions.get(id);
+  const cwdKey = normalizeProjectMemoryCwd(session?.cwd);
+  if (!cwdKey) return [];
+  const rows = terminalNavigationRows().filter(r => r.cwd === cwdKey);
+  return sessionsForProjectSplit({ allRows: rows }, id);
+}
+
+let termTabCtxSessionId = '';
+let termTabCtxPoint = { x: 8, y: 8 };
+function openTermTabCtxMenu(id, x, y) {
+  const session = sessions.get(id);
+  const menu = el.termTabCtxMenu;
+  if (!session || !menu) return;
+  closeTreeCtx();
+  closeCliLaunchMenu();
+  closeProjectCliPicker();
+  closeProjectCtxMenu();
+  termTabCtxSessionId = id;
+  termTabCtxPoint = { x, y };
+  const wasOpen = menu.classList.contains('active');
+  const hasCwd = Boolean(session.cwd);
+  const visibleIds = visibleTerminalSessionIds(terminalPaneAssignments);
+  const canRemoveFromSplit = visibleIds.length > 1 && visibleIds.includes(id);
+  const sameProjectIds = (!canRemoveFromSplit && id === activeSession)
+    ? sameProjectSplitIdsForSession(id)
+    : [];
+  const splitItem = menu.querySelector('[data-action="split"]');
+  const splitLabel = menu.querySelector('[data-tab-ctx-split-label]');
+  if (splitItem) {
+    if (canRemoveFromSplit) {
+      splitItem.hidden = false;
+      splitItem.dataset.splitMode = 'remove';
+      if (splitLabel) splitLabel.textContent = '移出分屏';
+    } else if (id === activeSession) {
+      const canProjectSplit = sameProjectIds.length >= 2;
+      splitItem.hidden = !canProjectSplit;
+      splitItem.dataset.splitMode = canProjectSplit ? 'project' : '';
+      if (splitLabel) splitLabel.textContent = `同项目并排分屏（${sameProjectIds.length}）`;
+    } else {
+      splitItem.hidden = sessions.size <= 1;
+      splitItem.dataset.splitMode = 'side';
+      if (splitLabel) splitLabel.textContent = '与当前并排分屏';
+    }
+  }
+  const folderItem = menu.querySelector('[data-action="folder"]');
+  const copyPathItem = menu.querySelector('[data-action="copy-path"]');
+  if (folderItem) folderItem.hidden = !hasCwd;
+  if (copyPathItem) copyPathItem.hidden = !hasCwd;
+  const closeOthersItem = menu.querySelector('[data-action="close-others"]');
+  if (closeOthersItem) closeOthersItem.hidden = sessions.size <= 1;
+
+  menu.classList.add('active');
+  if (!wasOpen) void workspaceController?.setFloatingUiOpen('term-tab-ctx-menu', true);
+  const w = menu.offsetWidth || 176;
+  const h = menu.offsetHeight || 200;
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+}
+function closeTermTabCtxMenu() {
+  if (!el.termTabCtxMenu) return;
+  const wasOpen = el.termTabCtxMenu.classList.contains('active');
+  el.termTabCtxMenu.classList.remove('active');
+  termTabCtxSessionId = '';
+  if (wasOpen) void workspaceController?.setFloatingUiOpen('term-tab-ctx-menu', false);
 }
 
 // 分组就地重命名：把名字 span 换成输入框，回车提交 / 点击外部或 Esc 取消（WKWebView 无原生 prompt）。
@@ -869,8 +1122,11 @@ function onCliLaunchMenuKey(event) {
 }
 
 /** 卡片色标右键：选这一档的启动方式。默认那项永远不带绕过参数。 */
-function openCliLaunchMenu(project, toolId, x, y) {
+function openCliLaunchMenu(project, toolId, x, y, { forceNew = false } = {}) {
   closeCliLaunchMenu();
+  closeProjectCtxMenu();
+  closeTermTabCtxMenu();
+  closeProjectCliPicker();
   const tool = CLI_TOOLS.find(item => item.id === normalizeCliToolName(toolId)) || { id: toolId, label: toolId };
   const variants = cliLaunchVariants(tool.id);
   if (!variants.length) return;
@@ -888,7 +1144,7 @@ function openCliLaunchMenu(project, toolId, x, y) {
     btn.onclick = () => {
       const args = btn.dataset.args;
       closeCliLaunchMenu();
-      void openTerminal(project, args ? `${tool.id} ${args}` : tool.id);
+      void openTerminal(project, args ? `${tool.id} ${args}` : tool.id, { forceNew });
     };
   });
   cliLaunchMenuEl = menu;
@@ -914,7 +1170,11 @@ document.addEventListener('contextmenu', event => {
   // 没有启动档的家不吞右键，保持系统默认行为。
   if (!project || !cliLaunchVariants(btn.dataset.cmd).length) return;
   event.preventDefault();
-  openCliLaunchMenu(project, btn.dataset.cmd, event.clientX, event.clientY);
+  if (btn.dataset.forceNew === '1') {
+    openCliLaunchMenu(project, btn.dataset.cmd, event.clientX, event.clientY, { forceNew: true });
+  } else {
+    openCliLaunchMenu(project, btn.dataset.cmd, event.clientX, event.clientY);
+  }
 });
 
 async function refreshInstalledClis({ force = false } = {}) {
@@ -1213,6 +1473,7 @@ function applyProjectKitLayout(sessionIds) {
   });
   activeSession = ids[0];
   const active = sessions.get(activeSession);
+  if (centerView !== 'terminal') setCenterView('terminal');
   if (active && active.cwd !== treeRoot) renderTree(active.cwd);
   renderTerminalPaneLayout();
   persistSessionLayout();
@@ -1224,11 +1485,128 @@ function applyProjectKitLayout(sessionIds) {
   }
 }
 
+function splitProjectSessions(sessionIds, force = false) {
+  const ids = (Array.isArray(sessionIds) ? sessionIds : [])
+    .filter(id => sessions.has(id) && !sessionCloseCoordinator.isClosing(id))
+    .slice(0, 4);
+  if (!ids.length) return;
+  if (ids.length === 1) {
+    activateSession(ids[0], force);
+    return;
+  }
+  if (!force && fileEditorSaving) {
+    msg('文件正在保存，请稍候', 'info');
+    return;
+  }
+  if (!force && isFileEditorDirty()) {
+    showConfirm({
+      title: '放弃未保存修改？',
+      message: `对 ${previewTextState.name} 的修改尚未保存，切换到并排分屏会丢失这些修改。`,
+      confirmText: '放弃并分屏',
+      danger: true,
+      onConfirm: () => splitProjectSessions(ids, true),
+    });
+    return;
+  }
+  const layout = splitLayoutForSessionCount(ids.length);
+  terminalPaneLayout = layout;
+  terminalPaneAssignments = reconcileTerminalPanes({
+    assignments: ids,
+    sessionIds: [...sessions.keys()],
+    activeSessionId: ids[0],
+    layout,
+    fill: false,
+  });
+  activeSession = ids[0];
+  const active = sessions.get(activeSession);
+  if (active) active.tabLastUsed = ++tabUseSequence;
+  closePreview(true);
+  if (centerView !== 'terminal') setCenterView('terminal');
+  if (active && active.cwd !== treeRoot) renderTree(active.cwd);
+  else refreshSessionRailView();
+  renderTerminalPaneLayout();
+  syncSessionHandoffButton();
+  renderWorkspaceProjectTree();
+  persistSessionLayout();
+  if (active) {
+    clearAttention(activeSession);
+    characterTheme.setState(active.status === 'exited' ? 'rest' : 'idle');
+    requestAnimationFrame(() => {
+      fitSession(activeSession);
+      active.term.focus();
+    });
+  }
+}
+
+function openSessionInSplitPane(id, force = false) {
+  const target = sessions.get(id);
+  if (!target || sessionCloseCoordinator.isClosing(id)) return;
+  if (!activeSession || activeSession === id) {
+    activateSession(id, force);
+    return;
+  }
+  if (!force && fileEditorSaving) {
+    msg('文件正在保存，请稍候', 'info');
+    return;
+  }
+  if (!force && isFileEditorDirty()) {
+    showConfirm({
+      title: '放弃未保存修改？',
+      message: `对 ${previewTextState.name} 的修改尚未保存，并排分屏会丢失这些修改。`,
+      confirmText: '放弃并分屏',
+      danger: true,
+      onConfirm: () => openSessionInSplitPane(id, true),
+    });
+    return;
+  }
+  const next = assignSideBySidePane({
+    assignments: terminalPaneAssignments,
+    activeSessionId: activeSession,
+    layout: terminalPaneLayout,
+  }, id);
+  terminalPaneLayout = next.layout;
+  terminalPaneAssignments = next.assignments;
+  activeSession = next.activeSessionId;
+  target.tabLastUsed = ++tabUseSequence;
+  closePreview(true);
+  if (centerView !== 'terminal') setCenterView('terminal');
+  if (target.cwd !== treeRoot) renderTree(target.cwd);
+  else refreshSessionRailView();
+  renderTerminalPaneLayout();
+  syncSessionHandoffButton();
+  renderWorkspaceProjectTree();
+  clearAttention(id);
+  characterTheme.setState(target.status === 'exited' ? 'rest' : 'idle');
+  persistSessionLayout();
+  requestAnimationFrame(() => {
+    fitSession(id);
+    if (id === activeSession && $('terminal-switcher-panel').hidden) target.term.focus();
+  });
+}
+
+function jumpToNextAttentionSession() {
+  const nextId = nextAttentionSessionId(terminalNavigationRows(), activeSession);
+  if (!nextId) {
+    msg('当前没有待处理的终端', 'info');
+    return false;
+  }
+  activateSession(nextId);
+  return true;
+}
+
+function cycleTerminalSession(delta) {
+  const ids = [...sessions.keys()];
+  const nextId = adjacentSessionId(ids, activeSession, delta);
+  if (!nextId) return false;
+  activateSession(nextId);
+  return true;
+}
+
 async function fetchProjectSessions(project) {
   if (!project?.localPath) return { groups: [] };
-  const cached = projectSessionCache.get(project.id) || getSessionRailHistory(project.localPath);
+  const cached = (project.id ? projectSessionCache.get(project.id) : null) || getSessionRailHistory(project.localPath);
   if (cached) {
-    projectSessionCache.set(project.id, cached);
+    if (project.id) projectSessionCache.set(project.id, cached);
     return cached;
   }
   const history = await loadProjectSessionHistory(project.localPath);
@@ -2254,6 +2632,7 @@ function bind() {
     closeOrchestraModal();
     closeProxyModal();
     closeProjectCtxMenu();
+    closeTermTabCtxMenu();
     closeProjectCliPicker();
   };
 
@@ -2300,11 +2679,84 @@ function bind() {
       else if (action === 'delete') del(project.id, project.name);
     };
   });
+  // 顶部终端标签右键菜单动作
+  el.termTabCtxMenu?.querySelectorAll('.ctx-item').forEach(item => {
+    item.onclick = () => {
+      const action = item.dataset.action;
+      const id = termTabCtxSessionId;
+      const point = termTabCtxPoint;
+      closeTermTabCtxMenu();
+      const session = id ? sessions.get(id) : null;
+      if (!session) return;
+      if (action === 'add-cli') {
+        const cwdKey = normalizeProjectMemoryCwd(session.cwd);
+        const rows = terminalNavigationRows().filter(r => r.cwd === cwdKey);
+        const registeredProject = session.cwd ? findProjectByCwd(session.cwd) : null;
+        const label = registeredProject?.name || session.name || (cwdKey ? cwdKey.split(/[\\/]/).filter(Boolean).pop() : '独立终端');
+        const group = { cwd: cwdKey, label, rows, allRows: rows, counts: new Map() };
+        const target = runningGroupContextTarget(group, registeredProject);
+        openProjectCliPicker(target, point, {
+          fromRunningRow: true,
+          heading: target.heading,
+          group,
+          registeredProject,
+          runningToolCounts: target.runningToolCounts,
+        });
+      } else if (action === 'split') {
+        const splitMode = item.dataset.splitMode || '';
+        const visibleIds = visibleTerminalSessionIds(terminalPaneAssignments);
+        if (splitMode === 'remove' || (visibleIds.length > 1 && visibleIds.includes(id))) {
+          removeSessionFromPane(id);
+        } else if (splitMode === 'project') {
+          splitProjectSessions(sameProjectSplitIdsForSession(id));
+        } else {
+          openSessionInSplitPane(id);
+        }
+      } else if (action === 'folder') {
+        if (session.cwd) invoke('open_folder', { path: session.cwd }).catch(e => msg('打开失败: ' + e, 'error'));
+      } else if (action === 'copy-path') {
+        if (session.cwd) copyText(session.cwd);
+      } else if (action === 'close') {
+        confirmCloseSession(id);
+      } else if (action === 'close-others') {
+        const others = [...sessions.keys()].filter(sid => sid !== id);
+        if (others.length) {
+          confirmCloseSessions(others, {
+            title: '关闭其他终端',
+            scopeLabel: `除「${session.name}」外的 ${others.length} 个终端`,
+          });
+        }
+      }
+    };
+  });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#project-context-menu') && !e.target.closest('.ws-project-more') && !e.target.closest('[data-hub-action="more"]')) closeProjectCtxMenu();
+    if (!e.target.closest('#term-tab-context-menu')) closeTermTabCtxMenu();
     if (!e.target.closest('#project-cli-picker') && !e.target.closest('.ws-cli-split-caret')) closeProjectCliPicker();
   });
-  document.addEventListener('scroll', () => { closeProjectCtxMenu(); closeProjectCliPicker(); }, true);
+  document.addEventListener('mousedown', (e) => {
+    if (el.projectCliPicker?.classList.contains('active')
+      && !e.target.closest('#project-cli-picker')
+      && !e.target.closest('.ws-cli-split-caret')) {
+      closeProjectCliPicker();
+    }
+    if (el.projectCtxMenu?.classList.contains('active')
+      && !e.target.closest('#project-context-menu')
+      && !e.target.closest('.ws-project-more')
+      && !e.target.closest('[data-hub-action="more"]')) {
+      closeProjectCtxMenu();
+    }
+    if (el.termTabCtxMenu?.classList.contains('active')
+      && !e.target.closest('#term-tab-context-menu')) {
+      closeTermTabCtxMenu();
+    }
+  }, true);
+  window.addEventListener('blur', () => { closeProjectCtxMenu(); closeTermTabCtxMenu(); closeProjectCliPicker(); });
+  document.addEventListener('scroll', (e) => {
+    closeProjectCtxMenu();
+    closeTermTabCtxMenu();
+    if (e.target !== el.projectCliPicker && !el.projectCliPicker?.contains?.(e.target)) closeProjectCliPicker();
+  }, true);
   termEl.handoffBtn.onclick = event => {
     event.stopPropagation();
     if (el.sessionHandoff.classList.contains('active')) closeSessionHandoff();
@@ -2401,8 +2853,10 @@ function bind() {
     if (!e.target.closest('.terminal-layout-wrap')) closeTerminalLayoutMenu();
     if (!e.target.closest('.term-font-wrap')) closeFontMenu();
   });
-  // 终端字号快捷键与 ⌘/Ctrl + K 聚焦搜索（capture 阶段抢在 xterm 之前）
+  // 终端字号快捷键与工作区快切快捷键（capture 阶段抢在 xterm 之前）
+  const isMacPlatform = /mac/i.test(navigator.platform || navigator.userAgent || '');
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     if (e.key === 'k' || e.key === 'K') {
       e.preventDefault();
@@ -2410,6 +2864,32 @@ function bind() {
       el.sidebarFilter?.focus();
       el.sidebarFilter?.select();
       return;
+    }
+    // macOS 用 ⌘（不与终端 Ctrl-B / Ctrl-[ / Ctrl-J 冲突）；Win/Linux 用 Ctrl+Shift。
+    const navMod = isMacPlatform
+      ? (e.metaKey && !e.ctrlKey && !e.shiftKey)
+      : (e.ctrlKey && e.shiftKey && !e.metaKey);
+    if (navMod && !document.querySelector('.modal-mask.active')) {
+      if (e.code === 'KeyB' || e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        setSidebarOpen(!sidebarOpen);
+        return;
+      }
+      if (e.code === 'KeyJ' || e.key === 'j' || e.key === 'J') {
+        e.preventDefault();
+        jumpToNextAttentionSession();
+        return;
+      }
+      if (e.code === 'BracketLeft' || e.key === '[') {
+        e.preventDefault();
+        cycleTerminalSession(-1);
+        return;
+      }
+      if (e.code === 'BracketRight' || e.key === ']') {
+        e.preventDefault();
+        cycleTerminalSession(1);
+        return;
+      }
     }
     if (!developerTerminalVisible()) return;
     if (e.key === '=' || e.key === '+') { e.preventDefault(); setTermFontSize(currentFontSize + 1); }
@@ -2594,37 +3074,45 @@ async function browse() {
   }
 }
 
-async function openTerminal(p, cmd) {
+async function openTerminal(p, cmd, { forceNew = false } = {}) {
   try {
     const tool = normalizeCliToolName(cmd);
     if (tool && isRailCliTool(tool)) {
-      const existing = findRunningProjectTool(listLiveTerminals(), p.localPath, tool);
+      const existing = forceNew ? null : findRunningProjectTool(listLiveTerminals(), p.localPath, tool);
       if (existing) {
         openDock();
         activateSession(existing.id);
         return;
       }
-      let history = { groups: [] };
-      try {
-        history = await fetchProjectSessions(p);
-      } catch (_) {
-        history = { groups: [] };
-      }
       // 启动变体（如 cmd 的 --yolo）只可能来自卡片右键菜单，追加在续接参数后面；
       // 左键的默认路径永远不带绕过参数。
       const variant = cliLaunchVariants(tool).find(item => String(cmd).includes(item.args));
-      const launch = launchCommandForProjectTool(tool, history.groups);
-      const autoCmd = `${launch.autoCmd || cliCommandName(tool)}${variant ? ` ${variant.args}` : ''}`;
-      recordProjectActivity(p.id, autoCmd);
+      let autoCmd = '';
+      if (forceNew) {
+        // 同家 CLI 已在运行时再新开一个，不带 --continue/--resume 抢占活跃会话，直接起新实例。
+        autoCmd = `${cliCommandName(tool)}${variant ? ` ${variant.args}` : ''}`;
+      } else {
+        let history = { groups: [] };
+        if (p.localPath) {
+          try {
+            history = await fetchProjectSessions(p);
+          } catch (_) {
+            history = { groups: [] };
+          }
+        }
+        const launch = launchCommandForProjectTool(tool, history.groups);
+        autoCmd = `${launch.autoCmd || cliCommandName(tool)}${variant ? ` ${variant.args}` : ''}`;
+      }
+      if (p.id) recordProjectActivity(p.id, autoCmd);
       await createSession({
-        cwd: p.localPath,
-        name: p.name,
+        cwd: p.localPath || '',
+        name: p.name || '',
         autoCmd,
       });
       return;
     }
-    recordProjectActivity(p.id, cmd);
-    await createSession({ cwd: p.localPath, name: p.name, autoCmd: cmd });
+    if (p.id) recordProjectActivity(p.id, cmd);
+    await createSession({ cwd: p.localPath || '', name: p.name || '', autoCmd: cmd });
   } catch (e) {
     console.error('打开终端失败:', e);
     appLog('error', `打开终端失败：${String(e?.message || e).slice(0, 1000)}`);
@@ -3137,24 +3625,148 @@ const NEON_RAIN_BACKGROUND = 'assets/term-bg-neon-rain.png';
 const NEON_RAIN_ICON = 'assets/theme-icon-neon-rain.png';
 const GUOFENG_BACKGROUND = 'assets/term-bg-guofeng-beauty-retina.png';
 const GUOFENG_ICON = 'assets/theme-icon-guofeng-beauty.png';
+const AURORA_SILK_BACKGROUND = 'assets/term-bg-aurora-silk.jpg';
+const AURORA_SILK_ICON = 'assets/theme-icon-aurora-silk.png';
+const MISTY_PINE_BACKGROUND = 'assets/term-bg-misty-pine.jpg';
+const MISTY_PINE_ICON = 'assets/theme-icon-misty-pine.png';
+const BUILTIN_BG_POSITIONS = {
+  [`builtin:${AURORA_SILK_BACKGROUND}`]: 'right center',
+  [`builtin:${MISTY_PINE_BACKGROUND}`]: 'right bottom',
+};
 const LEGACY_SAKURA_BACKGROUND = 'assets/term-bg-kawaii.png';
 const LEGACY_SAKURA_ICON = 'assets/theme-icon-sakura.png';
 const LEGACY_GUOFENG_BACKGROUND = 'assets/term-bg-guofeng-beauty.png';
 
 // 终端配色方案
 const TERM_THEMES = {
-  // 上一版原色（深蓝灰底）
+  // 默认深色：深蓝灰底 + 克制现代 16 色 ANSI 调色板
   'classic': {
     name: '默认深色',
     icon: 'assets/theme-icon-classic.png',
-    theme: { background: '#14171e', foreground: '#e6eaf2', cursor: '#1677ff' },
+    theme: {
+      background: '#14171e', foreground: '#e6eaf2', cursor: '#4d9bff', cursorAccent: '#0f131b',
+      selectionBackground: 'rgba(77, 155, 255, 0.28)',
+      black: '#1e2430', red: '#f07178', green: '#7cd992', yellow: '#ebc170',
+      blue: '#6ca8ff', magenta: '#c792ea', cyan: '#66d9e8', white: '#cfd7e6',
+      brightBlack: '#5c677d', brightRed: '#ff8a90', brightGreen: '#9ae6ac', brightYellow: '#f5d48d',
+      brightBlue: '#8cbcff', brightMagenta: '#d8aff2', brightCyan: '#8ee6f2', brightWhite: '#f5f8ff',
+    },
+  },
+  // 东京夜色：深靛蓝夜空 + 清透天蓝/淡紫/薄荷绿（主力护眼深色）
+  'tokyo-night': {
+    name: '东京夜色',
+    icon: 'assets/theme-icon-tokyo-night.png',
+    ui: 'tokyo-night',
+    solidBackground: '#1a1b26',
+    theme: {
+      background: '#1a1b26', foreground: '#c0caf5', cursor: '#7aa2f7', cursorAccent: '#1a1b26',
+      selectionBackground: 'rgba(122, 162, 247, 0.28)',
+      black: '#15161e', red: '#f7768e', green: '#9ece6a', yellow: '#e0af68',
+      blue: '#7aa2f7', magenta: '#bb9af7', cyan: '#7dcfff', white: '#a9b1d6',
+      brightBlack: '#545c7e', brightRed: '#ff899d', brightGreen: '#b9f27c', brightYellow: '#ff9e64',
+      brightBlue: '#8db0ff', brightMagenta: '#cbaeff', brightCyan: '#b4f9f8', brightWhite: '#e0e7ff',
+    },
+  },
+  // 摩卡奶咖：暖炭咖底 + 柔和莫兰迪奶油配色（久看不累）
+  'catppuccin-mocha': {
+    name: '摩卡奶咖',
+    icon: 'assets/theme-icon-catppuccin-mocha.png',
+    ui: 'catppuccin-mocha',
+    solidBackground: '#1f1a17',
+    theme: {
+      background: '#1f1a17', foreground: '#e9ddcf', cursor: '#f2c79a', cursorAccent: '#1f1a17',
+      selectionBackground: 'rgba(224, 168, 114, 0.26)',
+      black: '#3a302a', red: '#ea8f86', green: '#a9cf95', yellow: '#f0cf8f',
+      blue: '#8fb4e0', magenta: '#e2a4c4', cyan: '#8fd0c4', white: '#d6c8b8',
+      brightBlack: '#7d6c60', brightRed: '#f2a69d', brightGreen: '#bddcab', brightYellow: '#f6dca8',
+      brightBlue: '#a8c6ea', brightMagenta: '#ebb9d3', brightCyan: '#a7dcd2', brightWhite: '#f6ebdd',
+    },
+  },
+  // 暮林苔绿：温润深墨灰绿 + 鼠尾草绿与暖沙金（低饱和夜间护眼）
+  'everforest': {
+    name: '暮林苔绿',
+    icon: 'assets/theme-icon-everforest.png',
+    ui: 'everforest',
+    solidBackground: '#232a2e',
+    theme: {
+      background: '#232a2e', foreground: '#d3c6aa', cursor: '#a7c080', cursorAccent: '#232a2e',
+      selectionBackground: 'rgba(167, 192, 128, 0.25)',
+      black: '#343f44', red: '#e67e80', green: '#a7c080', yellow: '#dbbc7f',
+      blue: '#7fbbb3', magenta: '#d699b6', cyan: '#83c092', white: '#d3c6aa',
+      brightBlack: '#7a8478', brightRed: '#f09092', brightGreen: '#b9cf96', brightYellow: '#e7cb93',
+      brightBlue: '#94cbc3', brightMagenta: '#e1adc6', brightCyan: '#99d1a6', brightWhite: '#ede3cc',
+    },
+  },
+  // 黑曜微光：碳黑底 + 顶/侧栏微氛围流光与香槟琥珀强调色（保留 WebGL 性能）
+  'obsidian': {
+    name: '黑曜微光',
+    icon: 'assets/theme-icon-obsidian.png',
+    ui: 'obsidian',
+    solidBackground: '#0b0d12',
+    theme: {
+      background: '#0b0d12', foreground: '#e4e8f1', cursor: '#f5b855', cursorAccent: '#0b0d12',
+      selectionBackground: 'rgba(245, 184, 85, 0.24)',
+      black: '#1a1e28', red: '#f87171', green: '#4ade80', yellow: '#f5b855',
+      blue: '#78a9ff', magenta: '#c084fc', cyan: '#5eead4', white: '#d8dee9',
+      brightBlack: '#5c677d', brightRed: '#fca5a5', brightGreen: '#86efac', brightYellow: '#fcd38d',
+      brightBlue: '#a5c8ff', brightMagenta: '#d8b4fe', brightCyan: '#99f6e4', brightWhite: '#f8fafc',
+    },
+  },
+  // 素笺暖白：温润米纸浅色主题（白天/强光护眼，高对比墨色 ANSI 调色板）
+  'warm-paper': {
+    name: '素笺暖白',
+    icon: 'assets/theme-icon-warm-paper.png',
+    ui: 'warm-paper',
+    tone: 'light',
+    solidBackground: '#fbf8f2',
+    theme: {
+      background: '#fbf8f2', foreground: '#2b2926', cursor: '#2f65d6', cursorAccent: '#fbf8f2',
+      selectionBackground: 'rgba(47, 101, 214, 0.20)',
+      black: '#2b2926', red: '#b9382c', green: '#2d7a47', yellow: '#9a6700',
+      blue: '#2b5fc7', magenta: '#88439c', cyan: '#177582', white: '#6b655c',
+      brightBlack: '#766f65', brightRed: '#d14334', brightGreen: '#378f54', brightYellow: '#b37b09',
+      brightBlue: '#3b73e0', brightMagenta: '#9e52b5', brightCyan: '#1e8c9b', brightWhite: '#1c1a18',
+    },
+  },
+  // 极光流影 / 松岚暮雾：只作预装背景主题的配色基座（hidden），各自独立强调色，不再借用东京夜色 / 暮林苔绿。
+  'aurora-silk': {
+    name: '极光流影',
+    hidden: true,
+    ui: 'aurora-silk',
+    solidBackground: '#0d1020',
+    theme: {
+      background: 'rgba(13, 16, 32, 0)', foreground: '#d6e2ff', cursor: '#6fe0ff', cursorAccent: '#0d1020',
+      selectionBackground: 'rgba(111, 224, 255, 0.24)',
+      black: '#151a33', red: '#ff7a9a', green: '#8be0b0', yellow: '#ecc985',
+      blue: '#7aa2f7', magenta: '#b892ff', cyan: '#6fe0ff', white: '#b8c4e6',
+      brightBlack: '#56618a', brightRed: '#ff94ae', brightGreen: '#a6ecc5', brightYellow: '#f4d9a0',
+      brightBlue: '#9dbcff', brightMagenta: '#cfb2ff', brightCyan: '#9cecff', brightWhite: '#f2f6ff',
+    },
+    bg: { image: AURORA_SILK_BACKGROUND, dim: 0.08, tint: '10, 12, 28', base: '#0d1020', position: 'right center' },
+  },
+  'misty-pine': {
+    name: '松岚暮雾',
+    hidden: true,
+    ui: 'misty-pine',
+    solidBackground: '#121a1d',
+    theme: {
+      background: 'rgba(18, 26, 29, 0)', foreground: '#dbe5e1', cursor: '#7fc4bd', cursorAccent: '#121a1d',
+      selectionBackground: 'rgba(127, 196, 189, 0.24)',
+      black: '#1c2629', red: '#e88a84', green: '#a9c98a', yellow: '#e2c280',
+      blue: '#84b5c4', magenta: '#cfa1b8', cyan: '#7fc4bd', white: '#cfd8d2',
+      brightBlack: '#6b807c', brightRed: '#f2a09a', brightGreen: '#bed9a2', brightYellow: '#ecd29c',
+      brightBlue: '#9fcad6', brightMagenta: '#ddb6c8', brightCyan: '#9ed6d0', brightWhite: '#f1f5f1',
+    },
+    bg: { image: MISTY_PINE_BACKGROUND, dim: 0.04, tint: '14, 22, 25', base: '#121a1d', position: 'right bottom' },
   },
   // macOS 终端 Homebrew 描述文件：黑底绿字 + 标准 ANSI 调色板
   'homebrew': {
     name: 'Homebrew',
     icon: 'assets/theme-icon-homebrew.png',
+    ui: 'homebrew',
+    solidBackground: '#000000',
     theme: {
-      background: '#000000', foreground: '#00ff00', cursor: '#23ff18', selectionBackground: '#0860a8',
+      background: '#000000', foreground: '#00ff00', cursor: '#23ff18', cursorAccent: '#000000', selectionBackground: '#0860a8',
       black: '#000000', red: '#990000', green: '#00a600', yellow: '#999900',
       blue: '#0000b2', magenta: '#b200b2', cyan: '#00a6b2', white: '#bfbfbf',
       brightBlack: '#666666', brightRed: '#e50000', brightGreen: '#00d900', brightYellow: '#e5e500',
@@ -3170,7 +3782,7 @@ const TERM_THEMES = {
     solidBackground: '#2b1833',
     theme: {
       // 底色全透明：带图主题靠 DOM 渲染 + CSS 强制透明，让立绘透上来；文字对比靠 .terminal-bodies 暗化
-      background: 'rgba(43, 24, 51, 0)', foreground: '#f7e7ef', cursor: '#f0a5c8',
+      background: 'rgba(43, 24, 51, 0)', foreground: '#f7e7ef', cursor: '#ff98cb',
       cursorAccent: '#2b1833', selectionBackground: 'rgba(234, 162, 197, 0.34)',
       black: '#34243d', red: '#f27f9d', green: '#99d6b9', yellow: '#e8c98c',
       blue: '#9f9ae8', magenta: '#df8fc2', cyan: '#95d7d4', white: '#e7d8e3',
@@ -3211,7 +3823,7 @@ const TERM_THEMES = {
     cursorBlink: false,
     solidBackground: '#0e1a1c',
     theme: {
-      background: 'rgba(14, 26, 28, 0)', foreground: '#e8e0cf', cursor: '#d8aa53',
+      background: 'rgba(14, 26, 28, 0)', foreground: '#e8e0cf', cursor: '#ebb95b',
       cursorAccent: '#0e1a1c', selectionBackground: 'rgba(190, 70, 58, 0.32)',
       black: '#152326', red: '#cf665b', green: '#7fab86', yellow: '#d4b36a',
       blue: '#739ab3', magenta: '#ae7f98', cyan: '#72b3aa', white: '#d8d2c2',
@@ -3231,11 +3843,47 @@ const TERM_THEMES = {
 };
 let currentTheme = localStorage.getItem('term-theme') || 'classic';
 
+// 将当前主题标记同步到 dock 与根文档，确保左栏、顶栏、项目总览、右栏与独立浮层菜单一致换肤。
+function syncThemeUiRoot(def) {
+  const ui = def?.ui || '';
+  const tone = def?.tone === 'light' ? 'light' : 'dark';
+  const hasBg = Boolean(def?.bg?.image);
+  const tint = hasBg && def.bg.tint ? def.bg.tint : '';
+  const roots = [termEl.dock, document.documentElement];
+  roots.forEach(node => {
+    if (!node) return;
+    node.dataset.themeUi = ui;
+    node.dataset.themeTone = tone;
+    if (hasBg) node.dataset.themeHasBg = '1';
+    else delete node.dataset.themeHasBg;
+    if (tint) node.style.setProperty('--theme-tint-rgb', tint);
+    else node.style.removeProperty('--theme-tint-rgb');
+  });
+  syncNativeWindowTheme(tone);
+}
+
+// 系统标题栏跟随主题深浅：浅色主题不再顶着一条深色标题栏。
+let nativeWindowTone = '';
+function syncNativeWindowTheme(tone) {
+  if (tone === nativeWindowTone) return;
+  nativeWindowTone = tone;
+  try {
+    const win = window.__TAURI__?.window?.getCurrentWindow?.();
+    const pending = win?.setTheme?.(tone);
+    if (pending && typeof pending.catch === 'function') {
+      pending.catch(err => console.warn('同步窗口标题栏主题失败：', err));
+    }
+  } catch (err) {
+    console.warn('同步窗口标题栏主题失败：', err);
+  }
+}
+
 // 应用终端图片背景：有 bg.image 时在独立背景层铺图并叠加遮罩，否则使用纯色底。
 // 普通模式铺满 dock；并排模式由 CSS 收进左侧 Coding 区，xterm 保持透明。
 function applyTermBackground(def) {
   const dock = termEl.dock, backdrop = termEl.backdrop, b = termEl.bodies;
   if (!dock || !backdrop || !b) return;
+  syncThemeUiRoot(def);
   if (def && def.bg && def.bg.image) {
     const dim = def.bg.dim != null ? def.bg.dim : 0.3;
     const tint = def.bg.tint || '20, 12, 20';
@@ -3289,6 +3937,7 @@ async function buildCustomDef(t) {
     theme: { ...base.theme },
     clickFx: !!t.clickFx,
     ui: base.ui || '',
+    tone: base.tone || 'dark',
     cursorFx: base.cursorFx || '',
     cursorBlink: base.cursorBlink !== false,
     characterScene: base.characterScene && t.image === `builtin:${base.bg?.image}`
@@ -3303,7 +3952,7 @@ async function buildCustomDef(t) {
       dim: t.dim != null ? t.dim : 0.3,
       tint: t.tint || '120, 45, 95',
       base: (base.bg && base.bg.base) || base.solidBackground || '#1b1420',
-      position: base.bg && t.image === `builtin:${base.bg.image}` ? base.bg.position : 'center',
+      position: (base.bg && t.image === `builtin:${base.bg.image}` ? base.bg.position : BUILTIN_BG_POSITIONS[t.image]) || 'center',
     };
   } else {
     // 带图 base 的调色板背景本身是透明的；用户切到「无图」时必须补回实色。
@@ -3330,7 +3979,7 @@ async function resolveThemeImage(image) {
 // 把解析好的 def 应用到所有会话与 dock（DIY 面板实时预览也走这里，不落盘）
 function applyThemeDef(def) {
   currentThemeDef = def;
-  termEl.dock.dataset.themeUi = def.ui || '';
+  syncThemeUiRoot(def);
   const hasBg = !!def.bg;
   themePointer.applyTheme({
     cursor: hasBg ? def.cursorFx : '',
@@ -3369,6 +4018,21 @@ const GUOFENG_PRESET = {
   image: `builtin:${GUOFENG_BACKGROUND}`, dim: 0.22, tint: '14, 27, 29',
   clickFx: true, icon: GUOFENG_ICON, createdAt: '',
 };
+const AURORA_SILK_PRESET = {
+  id: 'aurora-silk-default', name: '极光流影', base: 'aurora-silk',
+  image: `builtin:${AURORA_SILK_BACKGROUND}`, dim: 0.08, tint: '10, 12, 28',
+  clickFx: false, icon: AURORA_SILK_ICON, createdAt: '',
+};
+const MISTY_PINE_PRESET = {
+  id: 'misty-pine-default', name: '松岚暮雾', base: 'misty-pine',
+  image: `builtin:${MISTY_PINE_BACKGROUND}`, dim: 0.04, tint: '14, 22, 25',
+  clickFx: false, icon: MISTY_PINE_ICON, createdAt: '',
+};
+// 早期预装版本借用了东京夜色 / 暮林苔绿配色且遮罩偏重；未被用户改过的字段启动时迁移到新参数。
+const BACKGROUND_PRESET_MIGRATIONS = [
+  { preset: AURORA_SILK_PRESET, legacyBase: 'tokyo-night', legacyDim: 0.16, legacyTint: '16, 20, 38' },
+  { preset: MISTY_PINE_PRESET, legacyBase: 'everforest', legacyDim: 0.20, legacyTint: '22, 30, 33' },
+];
 
 // 启动：拉自定义主题表 + 恢复上次主题（可能是 custom:*）
 async function initTermTheme() {
@@ -3395,11 +4059,19 @@ async function initTermTheme() {
       if (t.dim === 0.30) { t.dim = SAKURA_PRESET.dim; migrated = true; }
       if (t.tint === '120, 45, 95') { t.tint = SAKURA_PRESET.tint; migrated = true; }
     }
+    BACKGROUND_PRESET_MIGRATIONS.forEach(({ preset, legacyBase, legacyDim, legacyTint }) => {
+      if (t.id !== preset.id) return;
+      if (t.base === legacyBase) { t.base = preset.base; migrated = true; }
+      if (t.dim === legacyDim) { t.dim = preset.dim; migrated = true; }
+      if (t.tint === legacyTint) { t.tint = preset.tint; migrated = true; }
+    });
     themesDirty ||= migrated;
   });
 
   // 每个预装主题各有一次性标记：用户删掉后不复活；首次保存失败则不写标记，下次启动重试。
   const themeSeeds = [
+    ['term-aurora-silk-seeded', AURORA_SILK_PRESET],
+    ['term-misty-pine-seeded', MISTY_PINE_PRESET],
     ['term-sakura-seeded', SAKURA_PRESET],
     ['term-neon-rain-seeded', NEON_RAIN_PRESET],
     ['term-guofeng-beauty-seeded', GUOFENG_PRESET],
@@ -3434,9 +4106,17 @@ async function initTermTheme() {
 
 // —— DIY 面板：所有控件改动实时预览，保存整表回写 term-themes.json ——
 const DIY_BASES = [
+  ['tokyo-night', '东京夜色'],
+  ['catppuccin-mocha', '摩卡奶咖'],
+  ['everforest', '暮林苔绿'],
+  ['obsidian', '黑曜微光'],
+  ['warm-paper', '素笺暖白'],
+  ['aurora-silk', '极光流影'],
+  ['misty-pine', '松岚暮雾'],
   ['guofeng', '黛月华裳'],
   ['sakura', '樱花暮色'],
   ['neon-rain', '霓虹雨夜'],
+  ['homebrew', 'Homebrew'],
   ['classic', '默认深色'],
 ];
 const DIY_TINTS = [
@@ -3504,6 +4184,8 @@ function fillDiyForm() {
   const isFile = (diyEditing.image || '').startsWith('file:');
   [
     ['', '无图'],
+    [`builtin:${AURORA_SILK_BACKGROUND}`, '极光流影'],
+    [`builtin:${MISTY_PINE_BACKGROUND}`, '松岚暮雾'],
     [`builtin:${GUOFENG_BACKGROUND}`, '黛月华裳'],
     [`builtin:${SAKURA_BACKGROUND}`, '樱花暮色'],
     [`builtin:${NEON_RAIN_BACKGROUND}`, '霓虹雨夜'],
@@ -3624,7 +4306,38 @@ const terminalProjectNav = createTerminalProjectNav({
   input: $('term-project-filter'),
   count: $('term-project-nav-count'),
   getRows: terminalNavigationRows,
-  activate: id => activateSession(id),
+  activate: (id, event) => {
+    if (event && (event.metaKey || event.altKey || event.ctrlKey)) {
+      openSessionInSplitPane(id);
+      return;
+    }
+    activateSession(id);
+  },
+  onContextMenu: ({ group, row, x, y, line }) => {
+    const registeredProject = group.cwd ? findProjectByCwd(group.cwd) : null;
+    const target = runningGroupContextTarget(group, registeredProject);
+    openProjectCliPicker(target, { x, y }, {
+      fromRunningRow: true,
+      heading: target.heading,
+      group,
+      registeredProject,
+      runningToolCounts: target.runningToolCounts,
+      contextRow: row,
+      contextLine: line,
+    });
+  },
+  onMiddleClick: id => confirmCloseSession(id),
+  onJumpAttention: jumpToNextAttentionSession,
+  attentionShortcut: /mac/i.test(navigator.platform || navigator.userAgent || '') ? '⌘J' : 'Ctrl+Shift+J',
+  getSearchTargets: () => {
+    const runningTargets = termEl.runningSection?.hidden
+      ? []
+      : [...$('term-project-list').querySelectorAll('.term-project-line > .term-project-name')];
+    const treeTargets = el.projectTree
+      ? [...el.projectTree.querySelectorAll('.ws-group:not(.is-collapsed) .ws-project-main')]
+      : [];
+    return [...runningTargets, ...treeTargets];
+  },
   onFilterChange: () => {
     renderWorkspaceProjectTree();
     if (centerView === 'projects') renderProjectsHub();
@@ -4426,7 +5139,7 @@ const DIY_ICON = 'assets/theme-icon-diy.png'; // 自定义主题无背景图时�
 
 function renderThemeMenu() {
   termEl.themeMenu.innerHTML = '';
-  // icon: 图标路径（内置主题固定图；自定义主题优先用其背景图缩略图，异步替换）
+  // icon: 内置主题用专属高清图标；自定义主题优先用其显式 icon 或背景图缩略图。
   const addOpt = (key, name, icon, custom) => {
     const opt = document.createElement('div');
     opt.className = 'term-theme-opt' + (key === currentTheme ? ' active' : '');
@@ -4462,7 +5175,14 @@ function renderThemeMenu() {
     }
   };
   // hidden 的内置项（如 sakura）只作 DIY base 调色板，不在菜单单列
-  Object.entries(TERM_THEMES).forEach(([key, def]) => { if (!def.hidden) addOpt(key, def.name, def.icon, null); });
+  Object.entries(TERM_THEMES).forEach(([key, def]) => {
+    if (!def.hidden) addOpt(key, def.name, def.icon, null);
+  });
+  if (termCustomThemes.length) {
+    const sep = document.createElement('div');
+    sep.className = 'term-theme-sep';
+    termEl.themeMenu.appendChild(sep);
+  }
   termCustomThemes.forEach(t => addOpt('custom:' + t.id, t.name, t.icon || DIY_ICON, t));
   // ＋ 新建 DIY 主题
   const add = document.createElement('div');
@@ -5837,6 +6557,7 @@ function collapseDock() {
   closeFontMenu();
   closeSessionHandoff(false);
   closeProjectCtxMenu();
+  closeTermTabCtxMenu();
   closeProjectCliPicker();
   setCenterView('projects');
 }
@@ -6168,6 +6889,34 @@ function confirmCloseSession(id) {
   });
 }
 
+function confirmCloseSessions(ids, { title = '批量关闭终端', scopeLabel = '' } = {}) {
+  const targets = [...new Set((Array.isArray(ids) ? ids : []).filter(id => sessions.has(id) && !sessionCloseCoordinator.isClosing(id)))];
+  if (!targets.length) return;
+  if (targets.length === 1) {
+    confirmCloseSession(targets[0]);
+    return;
+  }
+  if (activeSession && targets.includes(activeSession) && fileEditorSaving) {
+    msg('文件正在保存，请稍候再关闭终端', 'info');
+    return;
+  }
+  const hasRunning = targets.some(id => sessions.get(id)?.status !== 'exited');
+  const hasDirtyFile = Boolean(activeSession && targets.includes(activeSession) && isFileEditorDirty());
+  const hasAiTool = targets.some(id => Boolean(cliDisplayLabel(sessions.get(id)?.tool)));
+  const targetText = scopeLabel || `${targets.length} 个终端`;
+  showConfirm({
+    title,
+    message: `确定关闭${targetText}吗？${hasRunning ? '\n关闭后这些进行中的会话会立即结束。' : ''}${hasDirtyFile ? '\n当前文件中未保存的修改也会丢失。' : ''}${hasAiTool ? '\n如需保留项目进度，可先让对应 CLI「更新记忆」再关闭。' : ''}`,
+    confirmText: `关闭 ${targets.length} 个`,
+    danger: true,
+    onConfirm: async () => {
+      for (const sid of targets) {
+        if (sessions.has(sid)) await closeSession(sid);
+      }
+    },
+  });
+}
+
 function setSessionClosingState(session, closing) {
   session.tabEl.classList.toggle('closing', closing);
   session.bodyEl.classList.toggle('closing', closing);
@@ -6281,7 +7030,22 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
   termEl.tabs.appendChild(tabEl);
   tabEl.onclick = (ev) => {
     if (ev.target.closest('.term-tab-close')) { confirmCloseSession(id); return; }
+    if (ev.metaKey || ev.altKey || ev.ctrlKey) { openSessionInSplitPane(id); return; }
     activateSession(id);
+  };
+  tabEl.onmousedown = (ev) => {
+    if (ev.button === 1) ev.preventDefault();
+  };
+  tabEl.onauxclick = (ev) => {
+    if (ev.button !== 1) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    confirmCloseSession(id);
+  };
+  tabEl.oncontextmenu = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    openTermTabCtxMenu(id, ev.clientX, ev.clientY);
   };
   bodyEl.addEventListener('mousedown', (event) => {
     if (event.target.closest('.term-pane-close') || activeSession === id) return;

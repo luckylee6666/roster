@@ -20,19 +20,19 @@ const CLICK_FX_SHAPES = {
 
 const POINTER_MARKUP = `
   <span class="theme-pointer-aura"></span>
-  <svg class="theme-pointer-glyph theme-pointer-sakura" viewBox="0 0 32 32" aria-hidden="true">
-    <path d="M9 10l15 15" stroke="#f6b2d1" stroke-width="3" stroke-linecap="round"/>
-    <path d="M8 2l1.8 5.2L15 9l-5.2 1.8L8 16l-1.8-5.2L1 9l5.2-1.8z" fill="#fff3fa" stroke="#ff8fc4" stroke-width="1"/>
+  <svg class="theme-pointer-glyph theme-pointer-sakura" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M12 2.2l2.1 6.4 6.7 1.4-6.7 1.4-2.1 6.4-2.1-6.4-6.7-1.4 6.7-1.4z" fill="#fff4fa" stroke="#32112a" stroke-width="2.2" paint-order="stroke" stroke-linejoin="round"/>
+    <path d="M12 2.2l2.1 6.4 6.7 1.4-6.7 1.4-2.1 6.4-2.1-6.4-6.7-1.4 6.7-1.4z" fill="#fff4fa" stroke="#ff8fc4" stroke-width="0.9" stroke-linejoin="round"/>
   </svg>
-  <svg class="theme-pointer-glyph theme-pointer-neon" viewBox="0 0 32 32" aria-hidden="true">
-    <circle cx="16" cy="16" r="9" fill="none" stroke="#40e0ff" stroke-width="1.5"/>
-    <circle cx="16" cy="16" r="2.5" fill="#d9ccff"/>
-    <path d="M16 2v7M16 23v7M2 16h7M23 16h7" stroke="#8b5cf6" stroke-width="1.5" stroke-linecap="round"/>
+  <svg class="theme-pointer-glyph theme-pointer-neon" viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="6.8" fill="none" stroke="#030a16" stroke-width="3.2"/>
+    <circle cx="12" cy="12" r="6.8" fill="none" stroke="#53e6ff" stroke-width="1.6"/>
+    <path d="M12 2.2v4.2M12 17.6v4.2M2.2 12h4.2M17.6 12h4.2" stroke="#c4a6ff" stroke-width="1.6" stroke-linecap="round"/>
+    <circle cx="12" cy="12" r="2" fill="#ffffff"/>
   </svg>
-  <svg class="theme-pointer-glyph theme-pointer-guofeng" viewBox="0 0 32 32" aria-hidden="true">
-    <path d="M14 15l13 13" stroke="#d8aa53" stroke-width="2.4" stroke-linecap="round"/>
-    <path d="M10 3c2.2 3 5.6 3.7 8 3.2-1 2.8-3 4.8-6 5.3.3 2.4-.5 4.7-2.6 6.5-1.7-2.3-1.8-4.8-.6-7-2.5-.4-4.5-2-5.8-4.6 2.6.2 5.2-.6 7-3.4z" fill="#b8d2c0" stroke="#d8aa53" stroke-width="1"/>
-    <circle cx="10.5" cy="9.5" r="2" fill="#cf665b"/>
+  <svg class="theme-pointer-glyph theme-pointer-guofeng" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M12 2.8c2.2 3.1 2.7 6 1.2 8.4 2.6.2 4.6 1.6 5.8 4.1-2.5-.8-5.2-.4-7 2.2-1.8-2.6-4.5-3-7-2.2 1.2-2.5 3.2-3.9 5.8-4.1-1.5-2.4-1-5.3 1.2-8.4z" fill="#f2d58a" stroke="#081416" stroke-width="2.2" paint-order="stroke" stroke-linejoin="round"/>
+    <circle cx="12" cy="12.2" r="2.1" fill="#df6e62" stroke="#fff7e6" stroke-width="0.7"/>
   </svg>`;
 
 export function normalizeThemePointer(theme) {
@@ -79,7 +79,7 @@ export function installThemePointer(dock, environment = {}) {
   const usesNativeResizeCursor = target => dock.classList.contains('is-resizing')
     || dock.classList.contains('is-tree-resizing')
     || dock.classList.contains('is-session-rail-resizing')
-    || !!target?.closest?.('.terminal-resize, .tree-splitter, .session-rail-splitter, .companion-splitter, .companion-panel');
+    || !!target?.closest?.('.terminal-resize, .tree-splitter, .session-rail-splitter, .term-nav-splitter, .terminal-pane-splitter, .companion-splitter, .companion-panel');
 
   const renderPosition = () => {
     framePending = false;

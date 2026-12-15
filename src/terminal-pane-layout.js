@@ -14,6 +14,64 @@ export function terminalPaneCapacity(layout) {
   return TERMINAL_PANE_LAYOUTS[normalizeTerminalPaneLayout(layout)];
 }
 
+export function splitLayoutForSessionCount(count) {
+  const n = Math.max(0, Number(count) || 0);
+  if (n <= 1) return 'single';
+  if (n === 2) return 'columns';
+  if (n === 3) return 'main';
+  return 'grid';
+}
+
+export function assignSideBySidePane({
+  assignments = [],
+  activeSessionId = null,
+  layout = 'single',
+} = {}, targetSessionId) {
+  const normalized = normalizeTerminalPaneLayout(layout);
+  if (!targetSessionId) {
+    return { layout: normalized, assignments: [...assignments], activeSessionId };
+  }
+  const capacity = terminalPaneCapacity(normalized);
+  const current = emptyAssignments(capacity);
+  for (let i = 0; i < Math.min(assignments.length, capacity); i++) {
+    current[i] = assignments[i] || null;
+  }
+  if (current.includes(targetSessionId)) {
+    return { layout: normalized, assignments: current, activeSessionId: targetSessionId };
+  }
+  if (!activeSessionId || activeSessionId === targetSessionId) {
+    return {
+      layout: normalized,
+      assignments: assignSessionToTerminalPane(current, targetSessionId, activeSessionId, normalized),
+      activeSessionId: targetSessionId,
+    };
+  }
+  if (normalized === 'single') {
+    return {
+      layout: 'columns',
+      assignments: [activeSessionId, targetSessionId],
+      activeSessionId: targetSessionId,
+    };
+  }
+  if (!current.includes(activeSessionId)) {
+    current[0] = activeSessionId;
+  }
+  const emptyIndex = current.indexOf(null);
+  if (emptyIndex >= 0) {
+    current[emptyIndex] = targetSessionId;
+    return { layout: normalized, assignments: current, activeSessionId: targetSessionId };
+  }
+  let replaceIndex = -1;
+  for (let i = current.length - 1; i >= 0; i--) {
+    if (current[i] !== activeSessionId) {
+      replaceIndex = i;
+      break;
+    }
+  }
+  current[replaceIndex >= 0 ? replaceIndex : 0] = targetSessionId;
+  return { layout: normalized, assignments: current, activeSessionId: targetSessionId };
+}
+
 export function terminalPaneArrangement(layout, visibleCount = 0) {
   const normalized = normalizeTerminalPaneLayout(layout);
   const count = Math.max(0, Math.min(Number(visibleCount) || 0, terminalPaneCapacity(normalized)));

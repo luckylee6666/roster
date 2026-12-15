@@ -71,6 +71,8 @@ const normalTarget = { closest: () => null };
 const resizeTarget = { closest: selector => selector.includes('.terminal-resize') ? {} : null };
 const companionTarget = { closest: selector => selector.includes('.companion-panel') ? {} : null };
 const sessionRailTarget = { closest: selector => selector.includes('.session-rail-splitter') ? {} : null };
+const navSplitterTarget = { closest: selector => selector.includes('.term-nav-splitter') ? {} : null };
+const paneSplitterTarget = { closest: selector => selector.includes('.terminal-pane-splitter') ? {} : null };
 
 test('动态鼠标仅接受内置主题白名单', () => {
   assert.equal(normalizeThemePointer('sakura'), 'sakura');
@@ -195,5 +197,32 @@ test('拖会话条高度时恢复系统光标', () => {
     pointerType: 'mouse', clientX: 42, clientY: 90, target: normalTarget,
   });
   assert.equal(dock.classList.contains('is-theme-pointer-active'), false);
+  controller.destroy();
+});
+
+test('拖左栏分隔条与分屏分隔条时隐藏伴随光环，保留系统拖拽光标', () => {
+  const document = new FakeDocument();
+  const window = new FakeWindow();
+  const dock = new FakeElement();
+  const controller = installThemePointer(dock, {
+    document,
+    window,
+    now: () => 100,
+    random: () => 0.5,
+    setTimeout: () => {},
+  });
+  controller.applyTheme({ cursor: 'neon-rain', clickFx: false, effect: 'neon-rain' });
+
+  for (const target of [navSplitterTarget, paneSplitterTarget]) {
+    dock.dispatch('pointermove', {
+      pointerType: 'mouse', clientX: 120, clientY: 160, target: normalTarget,
+    });
+    assert.equal(dock.classList.contains('is-theme-pointer-active'), true);
+    dock.dispatch('pointermove', {
+      pointerType: 'mouse', clientX: 124, clientY: 160, target,
+    });
+    assert.equal(dock.classList.contains('is-theme-pointer-active'), false);
+    assert.equal(document.body.children[0].classList.contains('is-visible'), false);
+  }
   controller.destroy();
 });

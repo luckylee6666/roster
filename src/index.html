@@ -375,7 +375,7 @@
           </label>
           <div class="ws-sidebar-scroll">
             <section class="ws-nav-section" id="term-running-section" hidden aria-label="打开的终端">
-              <div class="term-project-nav-head"><strong>运行中</strong><span id="term-project-nav-count"></span></div>
+              <div class="term-project-nav-head"><strong>运行中</strong><button type="button" id="term-project-nav-count" class="term-project-nav-count" disabled></button></div>
               <div class="term-project-list" id="term-project-list"></div>
             </section>
             <section class="ws-nav-section ws-projects-section" id="term-projects-section" aria-label="项目分组">
@@ -633,6 +633,8 @@
 
     <!-- 项目右键 / 更多菜单 -->
     <div class="tree-ctx-menu" id="project-context-menu" role="menu" aria-label="项目操作">
+      <div class="ctx-cli-bar" id="project-ctx-cli-bar" hidden></div>
+      <div class="ctx-sep" id="project-ctx-cli-sep" hidden></div>
       <div class="ctx-item" data-action="orchestra">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 4.5v5m0 0L6.5 14m5.5-4.5L17.5 14M6.5 14v5m11-5v5"/></svg>
         <span>开协作</span>
@@ -658,6 +660,35 @@
       <div class="ctx-item ctx-danger" data-action="delete">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14.74 9l-.35 9m-4.78 0L9.26 9M5 6h14m-2 0l-.7 13.2a2 2 0 01-2 1.8H8.7a2 2 0 01-2-1.8L6 6m3 0V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg>
         <span>删除项目</span>
+      </div>
+    </div>
+
+    <!-- 顶部终端标签右键菜单 -->
+    <div class="tree-ctx-menu" id="term-tab-context-menu" role="menu" aria-label="终端标签操作">
+      <div class="ctx-item" data-action="add-cli">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+        <span>新增同项目 CLI…</span>
+      </div>
+      <div class="ctx-item" data-action="split">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/></svg>
+        <span data-tab-ctx-split-label>与当前并排分屏</span>
+      </div>
+      <div class="ctx-item" data-action="folder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+        <span>打开文件夹</span>
+      </div>
+      <div class="ctx-item" data-action="copy-path">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+        <span>复制路径</span>
+      </div>
+      <div class="ctx-sep"></div>
+      <div class="ctx-item ctx-danger" data-action="close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 18L18 6M6 6l12 12"/></svg>
+        <span>关闭此标签</span>
+      </div>
+      <div class="ctx-item ctx-danger" data-action="close-others">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 9.5l6 5M15 9.5l-6 5"/></svg>
+        <span>关闭其他标签</span>
       </div>
     </div>
 

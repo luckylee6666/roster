@@ -3,12 +3,14 @@ import test from 'node:test';
 
 import {
   assignSessionToTerminalPane,
+  assignSideBySidePane,
   closeTerminalPaneSession,
   normalizeTerminalPaneLayout,
   reconcileTerminalPanes,
   removeTerminalPaneSession,
   removeSessionFromTerminalPanes,
   selectTerminalPaneSession,
+  splitLayoutForSessionCount,
   terminalPaneArrangement,
   terminalPaneCapacity,
   terminalSessionIdAtPoint,
@@ -149,4 +151,53 @@ test('拖放命中测试返回鼠标所在窗格而非当前活动窗格', () =>
   assert.equal(terminalSessionIdAtPoint(panes, 30, 40), 'a');
   assert.equal(terminalSessionIdAtPoint(panes, 150, 40), 'b');
   assert.equal(terminalSessionIdAtPoint(panes, 250, 40), null);
+});
+
+test('同项目按会话数选择最紧凑分屏布局，并排拉入保留当前终端', () => {
+  assert.equal(splitLayoutForSessionCount(1), 'single');
+  assert.equal(splitLayoutForSessionCount(2), 'columns');
+  assert.equal(splitLayoutForSessionCount(3), 'main');
+  assert.equal(splitLayoutForSessionCount(4), 'grid');
+  assert.equal(splitLayoutForSessionCount(6), 'grid');
+
+  // 单窗态下把另一个会话拉到并排分屏：自动升为左右分屏，当前会话留在左窗格。
+  assert.deepEqual(assignSideBySidePane({
+    assignments: ['a'],
+    activeSessionId: 'a',
+    layout: 'single',
+  }, 'b'), {
+    layout: 'columns',
+    assignments: ['a', 'b'],
+    activeSessionId: 'b',
+  });
+
+  // 已在分屏中：有空槽填空槽，无空槽替换非当前槽位，不挤掉正在看的终端。
+  assert.deepEqual(assignSideBySidePane({
+    assignments: ['a', null, 'c'],
+    activeSessionId: 'a',
+    layout: 'main',
+  }, 'd'), {
+    layout: 'main',
+    assignments: ['a', 'd', 'c'],
+    activeSessionId: 'd',
+  });
+  assert.deepEqual(assignSideBySidePane({
+    assignments: ['a', 'b'],
+    activeSessionId: 'a',
+    layout: 'columns',
+  }, 'c'), {
+    layout: 'columns',
+    assignments: ['a', 'c'],
+    activeSessionId: 'c',
+  });
+  // 已在屏幕上时仅切换焦点，不改布局。
+  assert.deepEqual(assignSideBySidePane({
+    assignments: ['a', 'b'],
+    activeSessionId: 'a',
+    layout: 'columns',
+  }, 'b'), {
+    layout: 'columns',
+    assignments: ['a', 'b'],
+    activeSessionId: 'b',
+  });
 });
