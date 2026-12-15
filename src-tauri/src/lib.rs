@@ -2364,7 +2364,7 @@ async fn context_usage(
         };
         let found = read_file_tail(&jsonl, 512 * 1024)
             .as_deref()
-            .and_then(&scan)
+            .and_then(scan)
             .or_else(|| fs::read_to_string(&jsonl).ok().and_then(|c| scan(&c)));
         if let Some((tokens, model)) = found {
             // 显式配置（环境变量 / `/context` 里的分母）最权威；没有就按模型推断，

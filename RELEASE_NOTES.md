@@ -1,21 +1,19 @@
 Cross-platform desktop app: macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 跨平台桌面版：macOS (Apple Silicon / Intel) + Windows (x64 / ARM64)
 
-## What's new in v1.11.0 / 本版更新
+## What's new in v1.12.0 / 本版更新
 
 ### English
 
-- **Unified dark CLI workbench:** Removed Conversation mode and phone chat control, making the full-screen dark CLI workspace the single main interface with a pinned **Projects** tab in the header.
-- **Projects overview & sidebar integration:** Manage projects (create, edit, scan import, group, delete), view Git branches, and launch CLIs from one split button per project row (defaulting to the last-used CLI, with a dropdown for all installed CLIs). **Proxy** and **Phone remote** status buttons stay anchored at the bottom of the left sidebar, and all dialogs use a unified dark theme.
-- **OpenCode v2 sessions & right-rail tools:** Added OpenCode v2 (`session_v2` / `session_message` / `session_part`) compatibility for listing, preview, size budgeting, handoff, and deletion, plus lightweight filtering, preview, and delete controls in the right session rail.
-- **Terminal-only phone remote:** Simplified the mobile web UI to pure terminal mirroring with PIN auth and local touch scrollback.
+- **Sidebar & tab-bar shortcuts:** One-click side-by-side split from running project rows or `⌘/Alt/Ctrl + click` on chips/tabs; clickable waiting counter + `⌘J` (`Ctrl+Shift+J`) attention jump; inline CLI quick-launch pills in the left sidebar project context menu; `⌘K` search with `↑/↓` + `Enter` launching unopened projects; middle-click close on chips/tabs, full top-tab context menu, batch close per project, and `⌘B` / `⌘[` / `⌘]` shortcuts.
+- **Full-workspace theming & crisp cursors:** Switching themes now styles the entire window (top bar, left sidebar, Projects view, right file/session rail, menus, dialogs, and native title-bar light/dark appearance). Restored the native OS pointer on image themes with a subtle companion halo and added high-contrast SVG I-beam cursors in terminals.
+- **New curated themes & backgrounds:** Upgraded Classic Dark with a full 16-color ANSI palette; added 5 built-in themes (**Tokyo Night**, **Mocha Latte**, **Everforest**, **Obsidian**, and light **Warm Paper**) with unified 128px fluid-silk menu icons; pre-installed 2 distraction-free background themes (**Aurora Silk** and **Misty Pine**) also available in the DIY editor.
 
 ### 中文
 
-- **深色 CLI 主工作台一体化**：移除对话模式与手机遥控对话，取消旧浅色项目页与抽屉壳，顶栏固定「项目」一级标签，与运行中终端无缝平级切换。
-- **项目、代理与手机远程全融合**：项目总览支持分组筛选、`⌘/Ctrl + K` 搜索、扫描导入、新建/编辑/删除及完整 Git 分支状态，每行收拢为单个「上次用的 CLI ▾」分体启动按钮；左栏置顶运行中终端，底部常驻带状态点的「代理」与「手机远程」入口；所有弹窗统一深色皮肤。
-- **OpenCode v2 兼容与右栏会话补全**：兼容 OpenCode v2（`session_v2` / `session_message` / `session_part`）会话的列表、预览、体积估算（排除 git snapshot 元数据）、交接与级联删除；右栏会话区补齐筛选、预览与删除。
-- **手机远程回归纯终端镜像**：精简为纯粹的终端实时镜像与按键输入，保留局域网/Tailscale 鉴权与本地触摸滚动。
+- **侧栏与顶部标签快捷操作**：支持运行中项目行右键一键并排分屏及 `⌘/Alt/Ctrl + 点击` 芯片/标签拉入分屏；「N 待处理」可点击或按 `⌘J`（Win/Linux `Ctrl+Shift+J`）轮跳下一个待处理终端；左栏分组项目右键顶部直选已装 CLI；`⌘K` 支持 `↑/↓` 跨运行中与未运行项目选行回车直开；补齐中键关闭、顶部标签右键菜单、按项目批量关闭以及 `⌘B` / `⌘[` / `⌘]` 快捷键。
+- **全工作台联动换肤与鼠标清晰度优化**：切换主题同步覆盖顶栏、左栏、项目总览、右栏文件树/会话条、弹窗、右键菜单与系统标题栏明暗；图片主题不再隐藏系统原生鼠标，终端内配备零延迟高对比 SVG I-beam 光标。
+- **全新内置主题与无人物背景**：升级默认深色 16 色 ANSI 调色板，新增 5 套主力内置主题（**东京夜色**、**摩卡奶咖**、**暮林苔绿**、**黑曜微光**、浅色 **素笺暖白**）与 7 套统一流光图标，新增 **极光流影**、**松岚暮雾** 两套左暗右景无人物预装背景并接入 DIY 面板。
 
 ## Phone remote / 手机远程
 
@@ -27,11 +25,7 @@ Security: LAN + PIN over plain HTTP, private-network and Tailscale peers only �
 
 ## Android app / 安卓 App
 
-`Roster-Remote_1.11.0_android.apk` is our own small Android shell for the phone remote (source in `mobile-android/`, package `com.lucky.roster.remote`). The UI comes from your computer, so updating the desktop app is what brings phone fixes; reinstalling the APK is optional. / `Roster-Remote_1.11.0_android.apk` 是我们自己的安卓外壳 App（源码在 `mobile-android/`，包名 `com.lucky.roster.remote`）。界面由电脑提供，手机端的修复靠更新电脑上的 Roster 生效，APK 不重装也行。
-
-1. Download the APK on the phone and allow installing from this source when asked / 手机下载 APK，按提示允许安装未知来源应用
-2. It is signed with a debug key for sideloading, so the system may warn that the app is unrecognised — choose to install anyway / 用调试证书签名、供侧载安装，系统可能提示来源未知，选「仍然安装」
-3. On HarmonyOS NEXT, install it through 卓易通; use the LAN address at home, and a native HarmonyOS Tailscale client (e.g. MeshArc) when away / 鸿蒙 NEXT 通过卓易通安装；在家用局域网地址，出门用鸿蒙原生 Tailscale 客户端（如 MeshArc）
+The existing Android shell app (`Roster-Remote_*_android.apk` from earlier releases, source in `mobile-android/`, package `com.lucky.roster.remote`) remains directly compatible because the UI is served by desktop Roster — no APK reinstall is needed. / 既有安卓外壳 App（源码在 `mobile-android/`，包名 `com.lucky.roster.remote`）直接兼容，手机端界面由电脑上的 Roster 提供，升级桌面版即可，无需重装 APK。
 
 ## Upgrade / 升级
 

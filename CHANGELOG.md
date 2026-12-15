@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. 本项目的更新记录如下。
 
+## v1.12.0
+
+### English
+
+- **Sidebar & tab-bar workflow shortcuts.** Right-click any running project row for one-click side-by-side splitting (up to 4 panes), or `⌘/Alt/Ctrl + click` a CLI chip or top tab to pull it beside the active terminal (with unsaved file-editor guards). Click the **N 待处理** badge or press `⌘J` (`Ctrl+Shift+J` on Windows/Linux) to cycle through waiting sessions. Right-click projects in the left sidebar group tree to launch any installed CLI directly. `⌘K` now opens the collapsed sidebar and supports `↑/↓` + `Enter` launching across both running and unopened projects. Added middle-click close on chips/tabs, a full top-tab context menu (add CLI, split/unsplit, open folder, copy path, close, close others), running-row **Open Folder** / **Close All**, and `⌘B` / `⌘[` / `⌘]` shortcuts (`Ctrl+Shift+B/[/]` on Windows/Linux).
+- **Full-workspace theming & native cursor visibility.** Theme switching now skins the entire workbench cohesively—header, left sidebar, Projects overview, right file tree & session rail, file preview, dialogs, floating menus, and the native OS title bar (`light` / `dark`)—instead of only the center terminal canvas. Removed `cursor: none` on image themes so the native OS pointer always remains crisp, paired with a subtle tracking aura/badge and zero-latency high-contrast SVG I-beam cursors inside terminals.
+- **Curated theme lineup & fluid icons.** Upgraded **Classic Dark** with a balanced 16-color ANSI palette and added 5 built-in themes (**Tokyo Night**, warm coffee-brown **Mocha Latte**, **Everforest**, ambient-glow **Obsidian**, and light **Warm Paper**), unified all 7 built-in menu icons in a liquid-silk aesthetic, and pre-installed 2 distraction-free background themes (**Aurora Silk** and **Misty Pine**) with calm left reading zones and DIY background options.
+
+### 中文
+
+- **侧栏与顶部标签 5 项快捷操作。** 运行中项目行右键支持一键「并排分屏（最多 4 路）」，`⌘/Alt/Ctrl + 点击` CLI 芯片或顶部标签可直接拉到侧边分屏（并带未保存文件编辑保护）；「N 待处理」改为可点击按钮并支持 `⌘J`（Win/Linux `Ctrl+Shift+J`）轮跳下一个待回复终端；左栏分组树右键菜单顶部新增已装 CLI 胶囊快选；`⌘K` 自动展开侧栏并支持 `↑/↓` 跨运行中与未运行项目选行回车直开；补齐运行中行「打开文件夹 / 关闭该项目全部」、芯片与标签中键关闭、顶部标签完整右键菜单以及 `⌘B` 折展侧栏、`⌘[` / `⌘]` 轮切终端（Win/Linux 为 `Ctrl+Shift+B/[/]`）。
+- **全工作台联动换肤与鼠标清晰度优化。** 切换主题后同步换肤顶栏、左栏、项目总览、右栏文件树与会话条、文件预览、弹窗及各类浮层菜单，并同步系统原生标题栏明暗；移除图片主题隐藏系统指针的 `cursor: none`，改用系统原生指针叠加伴随光环，并为终端画布配备零延迟高对比黑边亮色 / 白边黑芯 SVG I-beam 光标。
+- **内置高颜值主题套装与无人物背景。** 为「默认深色」补齐现代 16 色 ANSI 调色板，新增 5 套主力内置主题（**东京夜色**、咖啡棕 **摩卡奶咖**、**暮林苔绿**、极简流光 **黑曜微光**、浅色 **素笺暖白**），将 7 套内置菜单图标统一重绘为流光丝绸风格，并新增 **极光流影**、**松岚暮雾** 两套左暗右景无人物预装背景主题及 DIY 背景选项。
+
 ## v1.11.0
 
 ### English

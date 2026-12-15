@@ -10,7 +10,7 @@
 
 <p align="center">A desktop command center for multiple AI CLIs, built with Tauri v2.</p>
 
-**v1.11.0** removes Conversation mode and the legacy light project page, promotes the dark CLI workspace to the sole full-screen interface (with a pinned **Projects** overview tab, split CLI launch buttons, and persistent Proxy / Phone remote controls in the left sidebar), and adds OpenCode v2 SQLite session compatibility plus right-rail session preview/delete. See the [changelog](CHANGELOG.md).
+**v1.12.0** adds high-frequency sidebar and tab-bar shortcuts (one-click side-by-side splitting, clickable attention jump / `⌘J`, left-sidebar CLI quick launch, `⌘K` global project launch, middle-click close, top-tab context menu, and `⌘B` / `⌘[` / `⌘]`) and upgrades the theme system to full-workspace skinning with crisp native/I-beam cursors, 5 new built-in themes (including light **Warm Paper**), unified liquid-silk icons, and 2 distraction-free background themes (**Aurora Silk** & **Misty Pine**). See the [changelog](CHANGELOG.md).
 
 ## Features
 
