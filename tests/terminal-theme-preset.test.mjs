@@ -167,6 +167,21 @@ test('内置高颜值主题套装（东京夜色、摩卡奶咖、暮林苔绿�
 
 test('新增无人物背景预装主题（极光流影、松岚暮雾）完整接入资产、种子与 DIY 选项', async () => {
   const main = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const themesBlock = main.slice(main.indexOf('const TERM_THEMES = {'), main.indexOf('let currentTheme ='));
+  // 两套背景主题各自有独立配色基座与全工作台皮肤，不再借用东京夜色 / 暮林苔绿。
+  for (const ui of ['aurora-silk', 'misty-pine']) {
+    assert.match(themesBlock, new RegExp(`'${ui}'\\s*:\\s*\\{[\\s\\S]{0,120}?hidden:\\s*true[\\s\\S]{0,1200}?bg:\\s*\\{`));
+    assert.match(styles, new RegExp(`html\\[data-theme-ui="${ui}"\\]`));
+    assert.match(styles, new RegExp(`\\.terminal-dock\\[data-theme-ui="${ui}"\\] \\.terminal-theme-backdrop\\s*\\{\\s*filter:`));
+    assert.match(main, new RegExp(`\\['${ui}',`));
+  }
+  assert.match(main, /base:\s*'aurora-silk'/);
+  assert.match(main, /base:\s*'misty-pine'/);
+  // 早期已预装的用户启动时把旧配色基座与遮罩迁移到新参数。
+  assert.match(main, /legacyBase:\s*'tokyo-night'/);
+  assert.match(main, /legacyBase:\s*'everforest'/);
+  assert.match(main, /BACKGROUND_PRESET_MIGRATIONS\.forEach/);
   for (const [id, marker, bgConst, bgFile, iconFile] of [
     ['aurora-silk-default', 'term-aurora-silk-seeded', 'AURORA_SILK_BACKGROUND', 'term-bg-aurora-silk.jpg', 'theme-icon-aurora-silk.png'],
     ['misty-pine-default', 'term-misty-pine-seeded', 'MISTY_PINE_BACKGROUND', 'term-bg-misty-pine.jpg', 'theme-icon-misty-pine.png'],
@@ -181,4 +196,42 @@ test('新增无人物背景预装主题（极光流影、松岚暮雾）完整�
     assert.equal(icon.width, icon.height, `${iconFile} 须为正方形 PNG`);
     assert.ok(icon.width >= 64 && icon.width <= 256);
   }
+});
+
+test('浅色主题同步系统标题栏并把弹窗等通用组件一并变浅，分隔线不再写死深色', async () => {
+  const [main, styles, capability] = await Promise.all([
+    readFile(new URL('../src/main.js', import.meta.url), 'utf8'),
+    readFile(new URL('../src/styles.css', import.meta.url), 'utf8'),
+    readFile(new URL('../src-tauri/capabilities/default.json', import.meta.url), 'utf8'),
+  ]);
+  assert.ok(JSON.parse(capability).permissions.includes('core:window:allow-set-theme'));
+  assert.match(main, /function syncNativeWindowTheme\(tone\)/);
+  assert.match(main, /getCurrentWindow\?\.\(\)[\s\S]{0,80}?setTheme\?\.\(tone\)/);
+  assert.match(main, /syncNativeWindowTheme\(tone\);/);
+  // 所有分隔线走 --chrome-line，主题化时自动换成当前主题分隔色。
+  assert.doesNotMatch(styles, /:\s*[^;]*(?<!--chrome-line, )#2b313d/);
+  assert.match(styles, /--chrome-line:\s*var\(--image-divider\)/);
+  // 浅色主题覆盖全局表面与文字变量，弹窗/表单/按钮随之变浅。
+  const lightRoot = styles.match(/html\[data-theme-tone="light"\]\s*\{([\s\S]*?)\n\}/);
+  assert.ok(lightRoot, '需要浅色全局变量块');
+  for (const name of ['color-scheme: light', '--bg-0: #fbf8f2', '--text-1: #2b2926', '--border:']) {
+    assert.ok(lightRoot[1].includes(name), `浅色变量块缺少 ${name}`);
+  }
+  assert.match(styles, /html\[data-theme-tone="light"\] \.modal-mask/);
+});
+
+test('东京夜色与默认深色拉开差异，摩卡奶咖改为暖咖啡棕配色', async () => {
+  const [main, styles] = await Promise.all([
+    readFile(new URL('../src/main.js', import.meta.url), 'utf8'),
+    readFile(new URL('../src/styles.css', import.meta.url), 'utf8'),
+  ]);
+  const tokyo = styles.match(/html\[data-theme-ui="tokyo-night"\],\s*\.terminal-dock\[data-theme-ui="tokyo-night"\]\s*\{([\s\S]*?)\n\}/);
+  assert.ok(tokyo);
+  assert.match(tokyo[1], /--theme-hub-bg:\s*radial-gradient\([^;]*rgba\(187, 154, 247/);
+  const mocha = styles.match(/html\[data-theme-ui="catppuccin-mocha"\],\s*\.terminal-dock\[data-theme-ui="catppuccin-mocha"\]\s*\{([\s\S]*?)\n\}/);
+  assert.ok(mocha);
+  assert.match(mocha[1], /--image-accent:\s*#e0a872/);
+  assert.doesNotMatch(mocha[1], /cba6f7|203, 166, 247/, '摩卡奶咖不应再使用薰衣草紫');
+  const themesBlock = main.slice(main.indexOf('const TERM_THEMES = {'), main.indexOf('let currentTheme ='));
+  assert.match(themesBlock, /'catppuccin-mocha'\s*:\s*\{[\s\S]{0,260}?background:\s*'#1f1a17'/);
 });

@@ -3672,14 +3672,14 @@ const TERM_THEMES = {
     name: '摩卡奶咖',
     icon: 'assets/theme-icon-catppuccin-mocha.png',
     ui: 'catppuccin-mocha',
-    solidBackground: '#1e1e2e',
+    solidBackground: '#1f1a17',
     theme: {
-      background: '#1e1e2e', foreground: '#cdd6f4', cursor: '#f5e0dc', cursorAccent: '#1e1e2e',
-      selectionBackground: 'rgba(203, 166, 247, 0.26)',
-      black: '#45475a', red: '#f38ba8', green: '#a6e3a1', yellow: '#f9e2af',
-      blue: '#89b4fa', magenta: '#f5c2e7', cyan: '#94e2d5', white: '#bac2de',
-      brightBlack: '#6c7086', brightRed: '#f59cb4', brightGreen: '#b7ebb2', brightYellow: '#fbe9be',
-      brightBlue: '#9dc2fb', brightMagenta: '#cba6f7', brightCyan: '#a6eae0', brightWhite: '#f5e0dc',
+      background: '#1f1a17', foreground: '#e9ddcf', cursor: '#f2c79a', cursorAccent: '#1f1a17',
+      selectionBackground: 'rgba(224, 168, 114, 0.26)',
+      black: '#3a302a', red: '#ea8f86', green: '#a9cf95', yellow: '#f0cf8f',
+      blue: '#8fb4e0', magenta: '#e2a4c4', cyan: '#8fd0c4', white: '#d6c8b8',
+      brightBlack: '#7d6c60', brightRed: '#f2a69d', brightGreen: '#bddcab', brightYellow: '#f6dca8',
+      brightBlue: '#a8c6ea', brightMagenta: '#ebb9d3', brightCyan: '#a7dcd2', brightWhite: '#f6ebdd',
     },
   },
   // 暮林苔绿：温润深墨灰绿 + 鼠尾草绿与暖沙金（低饱和夜间护眼）
@@ -3727,6 +3727,37 @@ const TERM_THEMES = {
       brightBlack: '#766f65', brightRed: '#d14334', brightGreen: '#378f54', brightYellow: '#b37b09',
       brightBlue: '#3b73e0', brightMagenta: '#9e52b5', brightCyan: '#1e8c9b', brightWhite: '#1c1a18',
     },
+  },
+  // 极光流影 / 松岚暮雾：只作预装背景主题的配色基座（hidden），各自独立强调色，不再借用东京夜色 / 暮林苔绿。
+  'aurora-silk': {
+    name: '极光流影',
+    hidden: true,
+    ui: 'aurora-silk',
+    solidBackground: '#0d1020',
+    theme: {
+      background: 'rgba(13, 16, 32, 0)', foreground: '#d6e2ff', cursor: '#6fe0ff', cursorAccent: '#0d1020',
+      selectionBackground: 'rgba(111, 224, 255, 0.24)',
+      black: '#151a33', red: '#ff7a9a', green: '#8be0b0', yellow: '#ecc985',
+      blue: '#7aa2f7', magenta: '#b892ff', cyan: '#6fe0ff', white: '#b8c4e6',
+      brightBlack: '#56618a', brightRed: '#ff94ae', brightGreen: '#a6ecc5', brightYellow: '#f4d9a0',
+      brightBlue: '#9dbcff', brightMagenta: '#cfb2ff', brightCyan: '#9cecff', brightWhite: '#f2f6ff',
+    },
+    bg: { image: AURORA_SILK_BACKGROUND, dim: 0.08, tint: '10, 12, 28', base: '#0d1020', position: 'right center' },
+  },
+  'misty-pine': {
+    name: '松岚暮雾',
+    hidden: true,
+    ui: 'misty-pine',
+    solidBackground: '#121a1d',
+    theme: {
+      background: 'rgba(18, 26, 29, 0)', foreground: '#dbe5e1', cursor: '#7fc4bd', cursorAccent: '#121a1d',
+      selectionBackground: 'rgba(127, 196, 189, 0.24)',
+      black: '#1c2629', red: '#e88a84', green: '#a9c98a', yellow: '#e2c280',
+      blue: '#84b5c4', magenta: '#cfa1b8', cyan: '#7fc4bd', white: '#cfd8d2',
+      brightBlack: '#6b807c', brightRed: '#f2a09a', brightGreen: '#bed9a2', brightYellow: '#ecd29c',
+      brightBlue: '#9fcad6', brightMagenta: '#ddb6c8', brightCyan: '#9ed6d0', brightWhite: '#f1f5f1',
+    },
+    bg: { image: MISTY_PINE_BACKGROUND, dim: 0.04, tint: '14, 22, 25', base: '#121a1d', position: 'right bottom' },
   },
   // macOS 终端 Homebrew 描述文件：黑底绿字 + 标准 ANSI 调色板
   'homebrew': {
@@ -3828,6 +3859,23 @@ function syncThemeUiRoot(def) {
     if (tint) node.style.setProperty('--theme-tint-rgb', tint);
     else node.style.removeProperty('--theme-tint-rgb');
   });
+  syncNativeWindowTheme(tone);
+}
+
+// 系统标题栏跟随主题深浅：浅色主题不再顶着一条深色标题栏。
+let nativeWindowTone = '';
+function syncNativeWindowTheme(tone) {
+  if (tone === nativeWindowTone) return;
+  nativeWindowTone = tone;
+  try {
+    const win = window.__TAURI__?.window?.getCurrentWindow?.();
+    const pending = win?.setTheme?.(tone);
+    if (pending && typeof pending.catch === 'function') {
+      pending.catch(err => console.warn('同步窗口标题栏主题失败：', err));
+    }
+  } catch (err) {
+    console.warn('同步窗口标题栏主题失败：', err);
+  }
 }
 
 // 应用终端图片背景：有 bg.image 时在独立背景层铺图并叠加遮罩，否则使用纯色底。
@@ -3971,15 +4019,20 @@ const GUOFENG_PRESET = {
   clickFx: true, icon: GUOFENG_ICON, createdAt: '',
 };
 const AURORA_SILK_PRESET = {
-  id: 'aurora-silk-default', name: '极光流影', base: 'tokyo-night',
-  image: `builtin:${AURORA_SILK_BACKGROUND}`, dim: 0.16, tint: '16, 20, 38',
+  id: 'aurora-silk-default', name: '极光流影', base: 'aurora-silk',
+  image: `builtin:${AURORA_SILK_BACKGROUND}`, dim: 0.08, tint: '10, 12, 28',
   clickFx: false, icon: AURORA_SILK_ICON, createdAt: '',
 };
 const MISTY_PINE_PRESET = {
-  id: 'misty-pine-default', name: '松岚暮雾', base: 'everforest',
-  image: `builtin:${MISTY_PINE_BACKGROUND}`, dim: 0.20, tint: '22, 30, 33',
+  id: 'misty-pine-default', name: '松岚暮雾', base: 'misty-pine',
+  image: `builtin:${MISTY_PINE_BACKGROUND}`, dim: 0.04, tint: '14, 22, 25',
   clickFx: false, icon: MISTY_PINE_ICON, createdAt: '',
 };
+// 早期预装版本借用了东京夜色 / 暮林苔绿配色且遮罩偏重；未被用户改过的字段启动时迁移到新参数。
+const BACKGROUND_PRESET_MIGRATIONS = [
+  { preset: AURORA_SILK_PRESET, legacyBase: 'tokyo-night', legacyDim: 0.16, legacyTint: '16, 20, 38' },
+  { preset: MISTY_PINE_PRESET, legacyBase: 'everforest', legacyDim: 0.20, legacyTint: '22, 30, 33' },
+];
 
 // 启动：拉自定义主题表 + 恢复上次主题（可能是 custom:*）
 async function initTermTheme() {
@@ -4006,6 +4059,12 @@ async function initTermTheme() {
       if (t.dim === 0.30) { t.dim = SAKURA_PRESET.dim; migrated = true; }
       if (t.tint === '120, 45, 95') { t.tint = SAKURA_PRESET.tint; migrated = true; }
     }
+    BACKGROUND_PRESET_MIGRATIONS.forEach(({ preset, legacyBase, legacyDim, legacyTint }) => {
+      if (t.id !== preset.id) return;
+      if (t.base === legacyBase) { t.base = preset.base; migrated = true; }
+      if (t.dim === legacyDim) { t.dim = preset.dim; migrated = true; }
+      if (t.tint === legacyTint) { t.tint = preset.tint; migrated = true; }
+    });
     themesDirty ||= migrated;
   });
 
@@ -4052,6 +4111,8 @@ const DIY_BASES = [
   ['everforest', '暮林苔绿'],
   ['obsidian', '黑曜微光'],
   ['warm-paper', '素笺暖白'],
+  ['aurora-silk', '极光流影'],
+  ['misty-pine', '松岚暮雾'],
   ['guofeng', '黛月华裳'],
   ['sakura', '樱花暮色'],
   ['neon-rain', '霓虹雨夜'],
