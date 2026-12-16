@@ -988,7 +988,6 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
-  margin-left: auto;
 }
 
 .card-cli-row:empty {
