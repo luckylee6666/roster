@@ -792,12 +792,16 @@
 .project-cli-picker .card-cli-row {
   display: flex;
   flex-direction: column;
+  flex-wrap: nowrap;
   gap: 2px;
+  width: 100%;
+  margin-left: 0;
 }
 .picker-cli-row {
   display: flex;
   align-items: center;
   gap: 4px;
+  width: 100%;
 }
 .picker-cli-btn {
   flex: 1;
@@ -879,6 +883,7 @@
   .hub-row-git { display: none; }
 }
 .term-project-line {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -894,6 +899,50 @@
   background: rgba(138, 184, 255, 0.14);
   box-shadow: inset 0 0 0 1px rgba(138, 184, 255, 0.34);
 }
+.term-project-line.is-dragging { opacity: 0.38; }
+.term-project-list.is-reordering,
+.term-project-list.is-reordering button { cursor: grabbing; }
+.term-project-list.is-reordering .term-project-line:hover { background: transparent; }
+.term-project-line.is-drop-before::before,
+.term-project-line.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--nav-accent, #6ea8fe);
+  box-shadow: 0 0 0 1px rgba(14, 18, 25, 0.45);
+  pointer-events: none;
+  z-index: 2;
+}
+.term-project-line.is-drop-before::before { top: -1px; }
+.term-project-line.is-drop-after::after { bottom: -1px; }
+.term-project-drag-ghost {
+  position: fixed;
+  z-index: 3000;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(138, 184, 255, 0.42);
+  background: rgba(24, 30, 41, 0.94);
+  color: #eef3fb;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  backdrop-filter: blur(8px);
+}
+html[data-theme-tone="light"] .term-project-drag-ghost {
+  border-color: rgba(47, 101, 214, 0.34);
+  background: rgba(255, 252, 246, 0.96);
+  color: #1f1c18;
+  box-shadow: 0 10px 24px rgba(45, 35, 20, 0.16);
+}
 
 /* 项目右键菜单顶部的 CLI 快选胶囊条 */
 .ctx-cli-bar {
@@ -906,6 +955,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  width: 100%;
+  margin-left: 0;
 }
 .ctx-cli-pill {
   display: inline-flex;
@@ -1064,7 +1115,7 @@
 :is(.terminal-dock.has-bg, .terminal-dock[data-theme-ui]:not([data-theme-ui=""])) .term-project-filter::placeholder {
   color: var(--image-tree-muted);
 }
-:is(.terminal-dock.has-bg, .terminal-dock[data-theme-ui]:not([data-theme-ui=""])) .term-project-line:hover,
+:is(.terminal-dock.has-bg, .terminal-dock[data-theme-ui]:not([data-theme-ui=""])) .term-project-list:not(.is-reordering) .term-project-line:hover,
 :is(.terminal-dock.has-bg, .terminal-dock[data-theme-ui]:not([data-theme-ui=""])) .ws-all-projects-btn:hover,
 :is(.terminal-dock.has-bg, .terminal-dock[data-theme-ui]:not([data-theme-ui=""])) .ws-group-head:hover,
 :is(.terminal-dock.has-bg, .terminal-dock[data-theme-ui]:not([data-theme-ui=""])) .ws-project-row:hover {

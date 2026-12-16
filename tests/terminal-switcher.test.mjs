@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   adjacentSessionId,
+  computeProjectDropTarget,
   createTerminalProjectNav,
   nextAttentionSessionId,
   preferredProjectTerminal,
+  reorderSessionIdsByGroup,
   runningGroupContextTarget,
   runningGroupToolCounts,
   sessionsForProjectSplit,
@@ -103,6 +105,7 @@ function createFakeElement(tag) {
     tagName: String(tag).toUpperCase(),
     className: '',
     dataset: {},
+    style: {},
     children: [],
     parentElement: null,
     textContent: '',
@@ -110,6 +113,17 @@ function createFakeElement(tag) {
     value: '',
     hidden: false,
     disabled: false,
+    _rect: { top: 0, height: 32, bottom: 32 },
+    getBoundingClientRect: () => ({ ...node._rect }),
+    remove: () => {
+      if (!node.parentElement) return;
+      node.parentElement.children = node.parentElement.children.filter(item => item !== node);
+      node.parentElement = null;
+    },
+    appendChild: item => {
+      node.append(item);
+      return item;
+    },
     classList: {
       add: (...names) => names.forEach(name => classes.add(name)),
       remove: (...names) => names.forEach(name => classes.delete(name)),
@@ -142,6 +156,10 @@ function createFakeElement(tag) {
       const parts = String(selector || '').split(',').map(s => s.trim()).filter(Boolean);
       return parts.some(part => {
         if (part === '.term-project-line') return node.classList.contains('term-project-line');
+        if (part === '.term-project-drag-ghost') return node.classList.contains('term-project-drag-ghost');
+        if (part === '.term-project-name span') {
+          return node.tagName === 'SPAN' && Boolean(node.parentElement?.classList?.contains('term-project-name'));
+        }
         if (part === '.ws-project-row') return node.classList.contains('ws-project-row');
         if (part === 'button.term-project-chip[data-id]') {
           return node.tagName === 'BUTTON' && node.classList.contains('term-project-chip') && Boolean(node.dataset.id);
@@ -520,4 +538,160 @@ test('main.js 已接入 5 项侧栏/标签快捷操作与未保存修改守卫',
   assert.match(main, /e\.code === 'KeyJ'/);
   assert.match(main, /e\.code === 'BracketLeft'/);
   assert.match(main, /e\.code === 'BracketRight'/);
+  assert.match(main, /function reorderRunningProjectGroup\(/);
+  assert.match(main, /onReorder:\s*reorderRunningProjectGroup/);
+  assert.match(main, /syncRestoredOrderToSessions\(\)/);
+});
+
+test('computeProjectDropTarget 与 reorderSessionIdsByGroup 准确计算落点并整体移动项目会话', () => {
+  const rects = [
+    { cwd: '/a', top: 0, height: 32 },
+    { cwd: '/b', top: 32, height: 32 },
+    { cwd: '/c', top: 64, height: 32 },
+  ];
+  // 拖 /c 到顶部、/a 到底部、拖回原位附近（no-op）。
+  assert.deepEqual(computeProjectDropTarget(rects, '/c', 5), { cwd: '/a', placement: 'before', slot: 0 });
+  assert.deepEqual(computeProjectDropTarget(rects, '/c', 40), { cwd: '/b', placement: 'before', slot: 1 });
+  assert.equal(computeProjectDropTarget(rects, '/c', 70), null, '落在自己原位槽内返回 null');
+  assert.deepEqual(computeProjectDropTarget(rects, '/a', 90), { cwd: '/c', placement: 'after', slot: 3 });
+  assert.equal(computeProjectDropTarget(rects, '/a', 20), null);
+  assert.equal(computeProjectDropTarget(rects, '/b', 30), null);
+  assert.equal(computeProjectDropTarget(rects, '/b', 50), null);
+  assert.equal(computeProjectDropTarget([rects[0]], '/a', 5), null);
+
+  // 同项目多会话（含交错）与独立终端（cwd: ''）整体移动并保持组内相对顺序。
+  const entries = [
+    { id: 'a1', cwd: '/a' },
+    { id: 'b1', cwd: '/b' },
+    { id: 'a2', cwd: '/a' },
+    { id: 's1', cwd: '' },
+    { id: 'c1', cwd: '/c' },
+  ];
+  assert.deepEqual(
+    reorderSessionIdsByGroup(entries, '/c', '/a', 'before'),
+    ['c1', 'a1', 'a2', 'b1', 's1'],
+  );
+  assert.deepEqual(
+    reorderSessionIdsByGroup(entries, '', '/a', 'before'),
+    ['s1', 'a1', 'a2', 'b1', 'c1'],
+  );
+  assert.deepEqual(
+    reorderSessionIdsByGroup(entries, '/a', '/c', 'after'),
+    ['b1', 's1', 'c1', 'a1', 'a2'],
+  );
+  // 放到相邻原位属于无变化，返回 null。
+  assert.equal(reorderSessionIdsByGroup(entries, '/a', '/b', 'before'), null);
+  assert.equal(reorderSessionIdsByGroup(entries, '/b', '/a', 'after'), null);
+  assert.equal(reorderSessionIdsByGroup(entries, '/a', '/a', 'before'), null);
+});
+
+test('运行中列表支持按住拖拽重排优先级、延迟后台刷新、抑制松手误点与 Esc 取消', () => {
+  const prevDocument = globalThis.document;
+  const docListeners = new Map();
+  const body = createFakeElement('body');
+  globalThis.document = {
+    activeElement: null,
+    hidden: false,
+    body,
+    createElement: tag => createFakeElement(tag),
+    createElementNS: (_ns, tag) => createFakeElement(tag),
+    querySelectorAll: selector => body.querySelectorAll(selector),
+    addEventListener: (type, fn) => {
+      const bucket = docListeners.get(type) || [];
+      bucket.push(fn);
+      docListeners.set(type, bucket);
+    },
+    dispatch: (type, event) => {
+      for (const fn of docListeners.get(type) || []) fn(event);
+    },
+  };
+  try {
+    const nav = createFakeElement('nav');
+    const section = createFakeElement('section');
+    const list = createFakeElement('div');
+    const input = createFakeElement('input');
+    const count = createFakeElement('button');
+    let sampleRows = [
+      { id: 't1', project: '企枢', cwd: '/p/a', name: '企枢', tool: 'agy', status: 'running', active: true, lastUsed: 10 },
+      { id: 't2', project: 'Roster', cwd: '/p/b', name: 'Roster', tool: 'agy', status: 'running', active: false, lastUsed: 8 },
+      { id: 't3', project: '直播大屏', cwd: '/p/c', name: '直播大屏', tool: 'codex', status: 'running', active: false, lastUsed: 6 },
+    ];
+    const activations = [];
+    const reorders = [];
+    const controller = createTerminalProjectNav({
+      nav,
+      section,
+      list,
+      input,
+      count,
+      getRows: () => sampleRows,
+      activate: id => activations.push(id),
+      onReorder: payload => reorders.push(payload),
+    });
+
+    const assignRects = () => {
+      list.children.forEach((line, idx) => {
+        line._rect = { top: idx * 32, height: 32, bottom: (idx + 1) * 32 };
+      });
+    };
+
+    controller.refresh(true);
+    assignRects();
+
+    // 1. 移动不足 5px 不进入拖拽，正常点击可切换会话。
+    const firstBtn = list.children[0].children[0];
+    list.dispatch('mousedown', { target: firstBtn, button: 0, clientX: 40, clientY: 16 });
+    globalThis.document.dispatch('mousemove', { buttons: 1, clientX: 41, clientY: 18 });
+    assert.equal(list.classList.contains('is-reordering'), false);
+    globalThis.document.dispatch('mouseup', {});
+    list.dispatch('click', { target: firstBtn });
+    assert.deepEqual(activations, ['t1']);
+    assert.deepEqual(reorders, []);
+
+    // 2. 按住第三行拖到第一行上方：显示拖拽态、浮层与插入线，延迟后台 refresh，松手触发 onReorder 且抑制误点。
+    const thirdLine = list.children[2];
+    const thirdBtn = thirdLine.children[0];
+    list.dispatch('mousedown', { target: thirdBtn, button: 0, clientX: 50, clientY: 80 });
+    globalThis.document.dispatch('mousemove', { buttons: 1, clientX: 50, clientY: 8 });
+    assert.equal(list.classList.contains('is-reordering'), true);
+    assert.equal(thirdLine.classList.contains('is-dragging'), true);
+    assert.equal(list.children[0].classList.contains('is-drop-before'), true);
+    assert.equal(body.querySelectorAll('.term-project-drag-ghost').length, 1);
+
+    // 拖拽期间后台有状态变更 refresh 不会把当前 DOM 拆掉。
+    sampleRows = sampleRows.map(row => (row.id === 't2' ? { ...row, attention: true } : row));
+    controller.refresh(true);
+    assert.equal(list.children[2], thirdLine, '拖拽中延迟刷新不破坏当前拖拽节点');
+
+    globalThis.document.dispatch('mouseup', {});
+    assert.equal(list.classList.contains('is-reordering'), false);
+    assert.equal(body.querySelectorAll('.term-project-drag-ghost').length, 0);
+    assert.deepEqual(reorders, [{ draggedCwd: '/p/c', targetCwd: '/p/a', placement: 'before' }]);
+    // 紧随 mouseup 的合成 click 被抑制。
+    list.dispatch('click', { target: list.children[0].children[0], preventDefault: () => {}, stopPropagation: () => {} });
+    assert.deepEqual(activations, ['t1'], '拖拽松手后的合成 click 不误切会话');
+
+    // 3. Esc 取消拖拽：清理视觉状态且不触发 onReorder。
+    assignRects();
+    list.dispatch('mousedown', { target: list.children[0].children[0], button: 0, clientX: 50, clientY: 16 });
+    globalThis.document.dispatch('mousemove', { buttons: 1, clientX: 50, clientY: 92 });
+    assert.equal(list.children[2].classList.contains('is-drop-after'), true);
+    let escPrevented = false;
+    globalThis.document.dispatch('keydown', { key: 'Escape', preventDefault: () => { escPrevented = true; }, stopPropagation: () => {} });
+    assert.equal(escPrevented, true);
+    assert.equal(list.classList.contains('is-reordering'), false);
+    assert.equal(list.children[2].classList.contains('is-drop-after'), false);
+    assert.equal(body.querySelectorAll('.term-project-drag-ghost').length, 0);
+    assert.equal(reorders.length, 1);
+
+    // 4. 筛选中禁止拖拽。
+    input.value = 'Roster';
+    controller.refresh(true);
+    assignRects();
+    list.dispatch('mousedown', { target: list.children[0].children[0], button: 0, clientX: 50, clientY: 16 });
+    globalThis.document.dispatch('mousemove', { buttons: 1, clientX: 50, clientY: 80 });
+    assert.equal(list.classList.contains('is-reordering'), false);
+  } finally {
+    globalThis.document = prevDocument;
+  }
 });

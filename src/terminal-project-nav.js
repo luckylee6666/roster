@@ -58,6 +58,61 @@ export function stepSidebarSearchIndex(current, count, delta) {
   return (current + step + total) % total;
 }
 
+/** 按拖拽指针纵坐标计算目标插入位置；落回原位返回 null，避免显示无效插入线。 */
+export function computeProjectDropTarget(rects, draggedCwd, clientY) {
+  const list = Array.isArray(rects) ? rects : [];
+  if (list.length < 2) return null;
+  const source = String(draggedCwd ?? '');
+  const fromIdx = list.findIndex(item => String(item?.cwd ?? '') === source);
+  if (fromIdx < 0) return null;
+  const y = Number(clientY);
+  if (!Number.isFinite(y)) return null;
+  let slot = list.length;
+  for (let i = 0; i < list.length; i++) {
+    const mid = (Number(list[i]?.top) || 0) + (Number(list[i]?.height) || 0) / 2;
+    if (y < mid) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot === fromIdx || slot === fromIdx + 1) return null;
+  if (slot < list.length) {
+    return { cwd: String(list[slot]?.cwd ?? ''), placement: 'before', slot };
+  }
+  return { cwd: String(list[list.length - 1]?.cwd ?? ''), placement: 'after', slot };
+}
+
+/** 按项目分组整体移动会话顺序（同项目多会话保持原相对顺序）；顺序未变返回 null。 */
+export function reorderSessionIdsByGroup(entries, draggedCwd, targetCwd, placement = 'before') {
+  const source = String(draggedCwd ?? '');
+  const target = String(targetCwd ?? '');
+  if (source === target) return null;
+  const groups = [];
+  const byCwd = new Map();
+  for (const item of Array.isArray(entries) ? entries : []) {
+    if (!item || !item.id) continue;
+    const cwd = String(item.cwd ?? '');
+    let group = byCwd.get(cwd);
+    if (!group) {
+      group = { cwd, ids: [] };
+      byCwd.set(cwd, group);
+      groups.push(group);
+    }
+    group.ids.push(item.id);
+  }
+  if (groups.length < 2) return null;
+  const beforeOrder = groups.map(group => group.cwd);
+  const fromIdx = groups.findIndex(group => group.cwd === source);
+  const targetIdx = groups.findIndex(group => group.cwd === target);
+  if (fromIdx < 0 || targetIdx < 0 || fromIdx === targetIdx) return null;
+  const [moved] = groups.splice(fromIdx, 1);
+  const nextTargetIdx = groups.findIndex(group => group.cwd === target);
+  const insertIdx = placement === 'after' ? nextTargetIdx + 1 : nextTargetIdx;
+  groups.splice(insertIdx, 0, moved);
+  if (groups.every((group, index) => group.cwd === beforeOrder[index])) return null;
+  return groups.flatMap(group => group.ids);
+}
+
 /** 统计当前项目行里各家 CLI 仍在运行的会话数，用于右键快选菜单区分「新开第二个」与「首次拉起」。 */
 export function runningGroupToolCounts(rows) {
   const counts = new Map();
@@ -152,6 +207,7 @@ export function createTerminalProjectNav({
   onContextMenu = null,
   onMiddleClick = null,
   onJumpAttention = null,
+  onReorder = null,
   attentionShortcut = '',
   onFilterChange = null,
   getSearchTargets = null,
@@ -160,7 +216,64 @@ export function createTerminalProjectNav({
   let renderedGroups = new Map();
   let kbdIndex = -1;
   let highlightedEl = null;
+  let drag = null;
+  let dragUserSelect = null;
+  let dragBodyCursor = null;
+  let suppressNextClick = false;
+  let suppressClickTimer = null;
+  let pendingRefreshVisible = null;
   const unified = Boolean(section);
+  const DRAG_THRESHOLD_PX = 5;
+
+  function clearDropIndicators() {
+    for (const node of list.querySelectorAll?.('.term-project-line') || []) {
+      node.classList?.remove('is-drop-before', 'is-drop-after');
+    }
+  }
+
+  function applyDropIndicator(drop) {
+    clearDropIndicators();
+    if (!drop) return;
+    const targetLine = [...(list.querySelectorAll?.('.term-project-line') || [])]
+      .find(node => (node.dataset?.cwd ?? '') === drop.cwd);
+    if (!targetLine) return;
+    targetLine.classList?.add(drop.placement === 'after' ? 'is-drop-after' : 'is-drop-before');
+  }
+
+  function cleanupDrag({ keepSuppressClick = false } = {}) {
+    const active = drag;
+    drag = null;
+    active?.line?.classList?.remove('is-dragging');
+    active?.ghost?.remove?.();
+    document?.querySelectorAll?.('.term-project-drag-ghost')?.forEach?.(node => node.remove?.());
+    list.classList?.remove('is-reordering');
+    clearDropIndicators();
+    if (document?.body?.style) {
+      if (dragUserSelect !== null) document.body.style.userSelect = dragUserSelect;
+      if (dragBodyCursor !== null) document.body.style.cursor = dragBodyCursor;
+    }
+    dragUserSelect = null;
+    dragBodyCursor = null;
+    if (!keepSuppressClick) {
+      suppressNextClick = false;
+      clearTimeout(suppressClickTimer);
+      suppressClickTimer = null;
+    }
+    if (pendingRefreshVisible !== null) {
+      const nextVisible = pendingRefreshVisible;
+      pendingRefreshVisible = null;
+      refresh(nextVisible);
+    }
+  }
+
+  function autoScrollSidebar(clientY) {
+    const scroller = list.closest?.('.ws-sidebar-scroll') || nav;
+    const rect = scroller?.getBoundingClientRect?.();
+    if (!rect || typeof scroller?.scrollTop !== 'number') return;
+    const edge = 24;
+    if (clientY < rect.top + edge) scroller.scrollTop = Math.max(0, scroller.scrollTop - 10);
+    else if (clientY > rect.bottom - edge) scroller.scrollTop += 10;
+  }
 
   function clearSearchHighlight() {
     if (highlightedEl) {
@@ -217,6 +330,14 @@ export function createTerminalProjectNav({
   }
 
   function refresh(visible) {
+    if (drag?.started) {
+      if (!visible) {
+        cleanupDrag();
+      } else {
+        pendingRefreshVisible = visible;
+        return;
+      }
+    }
     if (!unified) {
       nav.hidden = !visible;
       if (!visible) { input.value = ''; rendered = ''; renderedGroups = new Map(); clearSearchHighlight(); return; }
@@ -281,14 +402,144 @@ export function createTerminalProjectNav({
     onJumpAttention();
   });
   list.addEventListener('click', event => {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      clearTimeout(suppressClickTimer);
+      suppressClickTimer = null;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      return;
+    }
     const button = event.target.closest('button[data-id]');
     if (button) activate(button.dataset.id, event);
   });
   list.addEventListener('mousedown', event => {
-    if (event.button !== 1 || typeof onMiddleClick !== 'function') return;
-    const chip = event.target?.closest?.('button.term-project-chip[data-id]');
-    if (chip) event.preventDefault();
+    if (event.button === 1 && typeof onMiddleClick === 'function') {
+      const chip = event.target?.closest?.('button.term-project-chip[data-id]');
+      if (chip) event.preventDefault();
+      return;
+    }
+    suppressNextClick = false;
+    clearTimeout(suppressClickTimer);
+    suppressClickTimer = null;
+    if (
+      event.button !== 0
+      || typeof onReorder !== 'function'
+      || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey
+      || String(input.value || '').trim()
+      || renderedGroups.size < 2
+    ) return;
+    const line = event.target?.closest?.('.term-project-line');
+    if (!line) return;
+    const cwd = line.dataset?.cwd ?? '';
+    const group = renderedGroups.get(cwd);
+    if (!group) return;
+    drag = {
+      cwd,
+      group,
+      line,
+      startX: Number(event.clientX) || 0,
+      startY: Number(event.clientY) || 0,
+      started: false,
+      ghost: null,
+      drop: null,
+    };
   });
+  if (typeof onReorder === 'function' && typeof document?.addEventListener === 'function') {
+    document.addEventListener('mousemove', event => {
+      if (!drag) return;
+      if (
+        document.hidden
+        || (typeof event.buttons === 'number' && (event.buttons & 1) === 0)
+        || String(input.value || '').trim()
+      ) {
+        cleanupDrag();
+        return;
+      }
+      const clientX = Number(event.clientX) || 0;
+      const clientY = Number(event.clientY) || 0;
+      if (!drag.started) {
+        if (Math.hypot(clientX - drag.startX, clientY - drag.startY) < DRAG_THRESHOLD_PX) return;
+        if (!list.contains?.(drag.line)) {
+          const liveLine = [...(list.querySelectorAll?.('.term-project-line') || [])]
+            .find(node => (node.dataset?.cwd ?? '') === drag.cwd);
+          const liveGroup = renderedGroups.get(drag.cwd);
+          if (!liveLine || !liveGroup) {
+            cleanupDrag();
+            return;
+          }
+          drag.line = liveLine;
+          drag.group = liveGroup;
+        }
+        drag.started = true;
+        drag.line.classList?.add('is-dragging');
+        list.classList?.add('is-reordering');
+        try { globalThis.window?.getSelection?.()?.removeAllRanges?.(); } catch (_) {}
+        if (document.body?.style) {
+          dragUserSelect = document.body.style.userSelect;
+          dragBodyCursor = document.body.style.cursor;
+          document.body.style.userSelect = 'none';
+          document.body.style.cursor = 'grabbing';
+        }
+        if (document.body?.appendChild) {
+          const ghost = document.createElement('div');
+          ghost.className = 'term-project-drag-ghost';
+          const label = drag.line.querySelector?.('.term-project-name span')?.textContent || drag.group.label || '终端';
+          const total = drag.group.rows?.length || 0;
+          ghost.textContent = total > 1 ? `${label} · ${total}` : label;
+          document.body.appendChild(ghost);
+          drag.ghost = ghost;
+        }
+      }
+      if (drag.ghost?.style) {
+        drag.ghost.style.left = `${clientX + 12}px`;
+        drag.ghost.style.top = `${clientY + 12}px`;
+      }
+      autoScrollSidebar(clientY);
+      const rects = [...(list.querySelectorAll?.('.term-project-line') || [])].map(node => {
+        const rect = node.getBoundingClientRect?.() || { top: 0, height: 0 };
+        return { cwd: node.dataset?.cwd ?? '', top: rect.top, height: rect.height };
+      });
+      const nextDrop = computeProjectDropTarget(rects, drag.cwd, clientY);
+      drag.drop = nextDrop;
+      applyDropIndicator(nextDrop);
+    });
+    const finishDrag = () => {
+      if (!drag) return;
+      const { started, cwd, drop } = drag;
+      if (started) {
+        suppressNextClick = true;
+        clearTimeout(suppressClickTimer);
+        suppressClickTimer = setTimeout(() => {
+          suppressNextClick = false;
+          suppressClickTimer = null;
+        }, 0);
+      }
+      cleanupDrag({ keepSuppressClick: started });
+      if (started && drop && drop.cwd !== cwd) {
+        onReorder({ draggedCwd: cwd, targetCwd: drop.cwd, placement: drop.placement });
+      }
+    };
+    document.addEventListener('mouseup', finishDrag, true);
+    globalThis.window?.addEventListener?.('mouseup', finishDrag, true);
+    document.addEventListener('mouseleave', event => {
+      if (drag && !event.relatedTarget && !event.toElement) cleanupDrag();
+    });
+    document.addEventListener('pointercancel', () => { if (drag) cleanupDrag(); }, true);
+    document.addEventListener('contextmenu', () => { if (drag) cleanupDrag(); }, true);
+    document.addEventListener('visibilitychange', () => { if (drag && document.hidden) cleanupDrag(); });
+    document.addEventListener('keydown', event => {
+      if (!drag || event.key !== 'Escape') return;
+      const wasStarted = drag.started;
+      cleanupDrag();
+      if (wasStarted) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
+    }, true);
+    globalThis.window?.addEventListener?.('blur', () => { if (drag) cleanupDrag(); });
+    globalThis.window?.addEventListener?.('pagehide', () => { if (drag) cleanupDrag(); });
+  }
   list.addEventListener('auxclick', event => {
     if (event.button !== 1 || typeof onMiddleClick !== 'function') return;
     const chip = event.target?.closest?.('button.term-project-chip[data-id]');

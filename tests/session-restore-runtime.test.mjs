@@ -50,7 +50,7 @@ function harness(layout, {
       return id;
     },
   };
-  api = new Function(...Object.keys(deps), `${source}\nreturn { maybeRestoreSessions, persistSessionLayout, restoreSessions, forgetPendingSessionRestore, resumeCommandForRestoredTab };`)(...Object.values(deps));
+  api = new Function(...Object.keys(deps), `${source}\nreturn { maybeRestoreSessions, persistSessionLayout, restoreSessions, forgetPendingSessionRestore, syncRestoredOrderToSessions, resumeCommandForRestoredTab };`)(...Object.values(deps));
   return { api, sessions, calls, logs, messages, snapshots, historyQueries, saved: () => JSON.parse(saved), prompt: () => prompt };
 }
 
@@ -167,4 +167,29 @@ test('确认弹窗支持长项目名称和无空格文本折行', async () => {
   const rule = css.match(/\.confirm-msg p \{([^}]+)\}/)[1];
   assert.match(rule, /min-width:\s*0/);
   assert.match(rule, /overflow-wrap:\s*anywhere/);
+});
+
+test('用户拖拽重排运行中会话后，重启恢复布局按新优先级持久化且不丢失败待恢复项', async () => {
+  const h = harness(layout, { failAt: [1] });
+  h.api.maybeRestoreSessions();
+  await h.prompt().onConfirm();
+  // 新增一个会话，并把新会话和原最后一项拖到最前。
+  h.sessions.set('tab-new', { cwd: '/project/new', name: '新项目', tool: 'agy', restorable: true });
+  const entries = [...h.sessions.entries()];
+  const reordered = [
+    entries.find(([id]) => id === 'tab-new'),
+    entries.find(([id]) => id === 'tab-4'),
+    entries.find(([id]) => id === 'tab-0'),
+    entries.find(([id]) => id === 'tab-2'),
+    entries.find(([id]) => id === 'tab-3'),
+  ].filter(Boolean);
+  h.sessions.clear();
+  for (const [id, session] of reordered) h.sessions.set(id, session);
+  h.api.syncRestoredOrderToSessions();
+  h.api.persistSessionLayout();
+  // 失败待恢复的 /project/1 仍保留，其余已恢复与新建会话严格按拖拽后的新顺序保存。
+  assert.deepEqual(
+    h.saved().map(entry => entry.cwd),
+    ['/project/1', '/project/new', '/project/4', '/project/0', '/project/2', '/project/3'],
+  );
 });

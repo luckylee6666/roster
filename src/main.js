@@ -101,6 +101,7 @@ import {
   adjacentSessionId,
   createTerminalProjectNav,
   nextAttentionSessionId,
+  reorderSessionIdsByGroup,
   runningGroupContextTarget,
   sessionsForProjectSplit,
 } from './terminal-project-nav.js';
@@ -4299,6 +4300,38 @@ function terminalNavigationRows() {
     lastUsed: s.tabLastUsed || 0,
   }));
 }
+function reorderRunningProjectGroup({ draggedCwd, targetCwd, placement } = {}) {
+  const entries = Array.from(sessions, ([id, s]) => ({
+    id,
+    cwd: normalizeProjectMemoryCwd(s.cwd),
+  }));
+  const orderedIds = reorderSessionIdsByGroup(entries, draggedCwd, targetCwd, placement);
+  if (!orderedIds) return false;
+  const ordered = [];
+  const seen = new Set();
+  for (const id of orderedIds) {
+    const session = sessions.get(id);
+    if (!session) continue;
+    ordered.push([id, session]);
+    seen.add(id);
+  }
+  for (const [id, session] of sessions) {
+    if (!seen.has(id)) ordered.push([id, session]);
+  }
+  sessions.clear();
+  for (const [id, session] of ordered) sessions.set(id, session);
+  if (termEl.tabs) {
+    for (const [, session] of ordered) {
+      if (session.tabEl && session.tabEl.parentElement === termEl.tabs) {
+        termEl.tabs.appendChild(session.tabEl);
+      }
+    }
+  }
+  syncRestoredOrderToSessions();
+  persistSessionLayout();
+  fitTerminalTabStrip();
+  return true;
+}
 const terminalProjectNav = createTerminalProjectNav({
   nav: $('term-project-nav'),
   section: $('term-running-section'),
@@ -4328,6 +4361,7 @@ const terminalProjectNav = createTerminalProjectNav({
   },
   onMiddleClick: id => confirmCloseSession(id),
   onJumpAttention: jumpToNextAttentionSession,
+  onReorder: reorderRunningProjectGroup,
   attentionShortcut: /mac/i.test(navigator.platform || navigator.userAgent || '') ? '⌘J' : 'Ctrl+Shift+J',
   getSearchTargets: () => {
     const runningTargets = termEl.runningSection?.hidden
@@ -4444,10 +4478,13 @@ function clearAttention(id) {
 // Claude/OpenCode/Grok 用 --continue，Codex 用 resume --last 接回该项目目录最近的对话。
 let pendingSessionLayout = [];
 try { pendingSessionLayout = normalizeSessionLayout(JSON.parse(localStorage.getItem('term-session-layout') || '[]')); } catch (_) {}
-const sessionRestoreOrder = pendingSessionLayout.slice();
+let sessionRestoreOrder = pendingSessionLayout.slice();
 let restoringSessions = false;
 function forgetPendingSessionRestore(session) {
   pendingSessionLayout = pendingSessionLayout.filter(entry => entry !== session.restoreEntry);
+}
+function syncRestoredOrderToSessions() {
+  sessionRestoreOrder = sessionRestoreOrder.filter(entry => pendingSessionLayout.includes(entry));
 }
 function persistSessionLayout() {
   const layout = sessionLayoutEntries(sessions, pendingSessionLayout, sessionRestoreOrder);

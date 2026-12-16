@@ -45,3 +45,14 @@ test('搜索式启动菜单已移除，卡片色标是唯一 CLI 入口', () => 
   assert.match(tools, /id: 'grok'/);
   assert.match(main, /from '\.\/cli-tools\.js'/);
 });
+
+test('CLI 下拉选择器列表左对齐撑满菜单宽度，不被旧卡片 margin-left: auto 挤到右侧', () => {
+  const switcherCss = readFileSync(new URL('../src/terminal-switcher.css', import.meta.url), 'utf8');
+  const cardRowBlock = styles.match(/\.card-cli-row\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(cardRowBlock, 'styles.css 保留 .card-cli-row 定义');
+  assert.doesNotMatch(cardRowBlock, /margin-left\s*:\s*auto/);
+  const pickerRowBlock = switcherCss.match(/\.project-cli-picker\s+\.card-cli-row\s*\{[^}]*\}/)?.[0] || '';
+  assert.match(pickerRowBlock, /width\s*:\s*100%/);
+  assert.match(pickerRowBlock, /margin-left\s*:\s*0/);
+  assert.match(pickerRowBlock, /flex-wrap\s*:\s*nowrap/);
+});
