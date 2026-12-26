@@ -477,7 +477,24 @@
                   <span id="file-editor-position">第 1 行，第 1 列</span>
                 </div>
               </div>
+              <div class="file-preview-diff" id="file-preview-diff"></div>
             </div>
+            <div class="diff-review-bar" id="diff-review-bar" hidden>
+              <span class="diff-review-count" id="diff-review-count">0 条批注</span>
+              <div class="diff-review-actions">
+                <button class="btn btn-default btn-xs" id="diff-review-clear" type="button">清空</button>
+                <button class="btn btn-primary btn-xs" id="diff-review-send" type="button">发送到终端</button>
+              </div>
+            </div>
+          </div>
+          <!-- 终端内查找浮条（⌘F / Ctrl+Shift+F） -->
+          <div class="term-find-bar" id="term-find-bar" hidden>
+            <input class="term-find-input" id="term-find-input" type="text" placeholder="查找输出" aria-label="查找终端输出" autocomplete="off" spellcheck="false" />
+            <span class="term-find-count" id="term-find-count"></span>
+            <button class="term-find-btn" id="term-find-case" type="button" title="区分大小写" aria-pressed="false">Aa</button>
+            <button class="term-find-btn" id="term-find-prev" type="button" title="上一处">↑</button>
+            <button class="term-find-btn" id="term-find-next" type="button" title="下一处">↓</button>
+            <button class="term-find-btn" id="term-find-close" type="button" title="关闭">&times;</button>
           </div>
           <!-- 片段快捷悬浮面板：卡片单击 = 注入并回车 -->
           <div class="snippet-quick collapsed" id="snippet-quick" style="display:none;">
@@ -499,6 +516,10 @@
         <aside class="terminal-tree hidden" id="terminal-tree" aria-label="文件与会话">
           <div class="tree-head">
             <span class="tree-root-name" id="tree-root-name" title="">文件树</span>
+            <div class="tree-mode-tabs" role="tablist" aria-label="右侧视图">
+              <button class="tree-mode-tab active" id="tree-tab-files" type="button" role="tab" aria-selected="true">文件</button>
+              <button class="tree-mode-tab" id="tree-tab-changes" type="button" role="tab" aria-selected="false">改动<span class="tree-changes-badge" id="tree-changes-count" hidden>0</span></button>
+            </div>
             <button class="tree-head-btn" id="tree-refresh-btn" title="刷新">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12a8 8 0 0114-5.3L20 8m0 0V3m0 5h-5M20 12a8 8 0 01-14 5.3L4 16m0 0v5m0-5h5"/></svg>
             </button>
@@ -507,6 +528,7 @@
             </button>
           </div>
           <div class="tree-body" id="tree-body"></div>
+          <div class="tree-changes-body" id="tree-changes-body" hidden></div>
           <div class="session-rail-splitter" id="session-rail-splitter" role="separator" aria-orientation="horizontal" aria-label="调整会话列表高度"></div>
           <section class="session-rail" id="session-rail" aria-label="项目会话">
             <div class="session-rail-head">
@@ -643,6 +665,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h3.5"/></svg>
         <span>打开空白终端</span>
       </div>
+      <div class="ctx-item" data-action="worktree">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6.5" cy="6.5" r="2.2"/><circle cx="6.5" cy="17.5" r="2.2"/><circle cx="17.5" cy="8.5" r="2.2"/><path d="M6.5 8.7v6.6M8.7 6.8c5.2.3 7.3 1.7 7.3 4.7"/></svg>
+        <span>Worktree</span>
+      </div>
       <div class="ctx-sep"></div>
       <div class="ctx-item" data-action="edit">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M16.5 4.5l3 3M4 20l1-4L16.5 4.5l3 3L8 19l-4 1z"/></svg>
@@ -672,6 +698,22 @@
       <div class="ctx-item" data-action="split">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/></svg>
         <span data-tab-ctx-split-label>与当前并排分屏</span>
+      </div>
+      <div class="ctx-item" data-action="pin">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14.5 4.5l5 5-2 2-2.5-.5-4.5 4.5.5 2.5-2 2-3.5-3.5L3 19l2.5-2.5L2 13l2-2 2.5.5 4.5-4.5-.5-2.5z"/></svg>
+        <span data-tab-ctx-pin-label>置顶标签</span>
+      </div>
+      <div class="ctx-item" data-action="rename">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M16.5 4.5l3 3M4 20l1-4L16.5 4.5l3 3L8 19l-4 1z"/></svg>
+        <span>重命名</span>
+      </div>
+      <div class="ctx-item" data-action="restart">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+        <span>重启会话</span>
+      </div>
+      <div class="ctx-item" data-action="worktree">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6.5" cy="6.5" r="2.2"/><circle cx="6.5" cy="17.5" r="2.2"/><circle cx="17.5" cy="8.5" r="2.2"/><path d="M6.5 8.7v6.6M8.7 6.8c5.2.3 7.3 1.7 7.3 4.7"/></svg>
+        <span>Worktree</span>
       </div>
       <div class="ctx-item" data-action="folder">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
@@ -812,6 +854,47 @@
           <div class="modal-footer">
             <button class="btn btn-default" id="remote-stop">停止远程</button>
             <button class="btn btn-primary" id="remote-ok" title="手机保持连接；可随时从「手机远程」回来停止">保持连接，收起面板</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 终端重命名弹窗 -->
+    <div class="modal-mask" id="tab-rename-overlay" data-app-global-overlay>
+      <div class="modal-wrap">
+        <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="tab-rename-title">
+          <div class="modal-header">
+            <span class="modal-title" id="tab-rename-title">重命名终端</span>
+            <button class="modal-x" id="tab-rename-close" type="button">&times;</button>
+          </div>
+          <form id="tab-rename-form">
+            <div class="modal-body">
+              <input class="form-input" id="tab-rename-input" type="text" maxlength="64" placeholder="终端名称" autocomplete="off" />
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-default" id="tab-rename-cancel" type="button">取消</button>
+              <button class="btn btn-primary" type="submit">保存</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Git Worktree 管理弹窗 -->
+    <div class="modal-mask" id="worktree-overlay" data-app-global-overlay>
+      <div class="modal-wrap">
+        <div class="modal modal-lg worktree-dialog" role="dialog" aria-modal="true" aria-labelledby="worktree-title">
+          <div class="modal-header">
+            <span class="modal-title" id="worktree-title">Worktree</span>
+            <button class="modal-x" id="worktree-close" type="button">&times;</button>
+          </div>
+          <div class="modal-body">
+            <form class="worktree-create-row" id="worktree-create-form">
+              <input class="form-input" id="worktree-branch-input" type="text" maxlength="120" placeholder="新分支名（如 feature/task-1）" autocomplete="off" spellcheck="false" />
+              <input class="form-input worktree-base-input" id="worktree-base-input" type="text" maxlength="120" placeholder="基线（可选）" autocomplete="off" spellcheck="false" />
+              <button class="btn btn-primary btn-sm" id="worktree-create-btn" type="submit">新建</button>
+            </form>
+            <div class="worktree-list" id="worktree-list"></div>
           </div>
         </div>
       </div>

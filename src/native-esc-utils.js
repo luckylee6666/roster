@@ -11,6 +11,8 @@ export const NATIVE_ESC_OVERLAY_SELECTORS = [
   '#term-tab-context-menu.active',
   '#tree-context-menu.active',
   '#project-cli-picker.active',
+  '#term-find-bar:not([hidden])',
+  '.diff-note-editor',
   '.cli-launch-menu',
   '.term-diy.active',
   '.group-rename-input',

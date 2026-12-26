@@ -100,6 +100,10 @@
   .row-main { flex: 1; min-width: 0; }
   .row-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row-sub { margin-top: 2px; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .row-badge.is-waiting { background: rgba(240, 179, 90, 0.16); color: var(--warn); }
+  .row-badge.is-busy { background: var(--ok-soft); color: var(--ok); }
+  .row.is-waiting { background: rgba(240, 179, 90, 0.05); }
   .chev { flex: none; width: 16px; height: 16px; color: var(--faint); }
   .term-icon { flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
     background: var(--accent-soft); color: var(--accent); }
@@ -172,8 +176,10 @@
       <div class="keys" id="keysRow">
         <button type="button" data-k="enter">⏎ 回车</button>
         <button type="button" data-k="ctrlc">Ctrl+C</button>
+        <button type="button" data-k="ctrld">Ctrl+D</button>
         <button type="button" data-k="esc">Esc</button>
         <button type="button" data-k="tab">Tab</button>
+        <button type="button" data-k="shifttab">⇧Tab</button>
         <button type="button" data-k="up">↑</button>
         <button type="button" data-k="down">↓</button>
         <button type="button" data-k="left">←</button>

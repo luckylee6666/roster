@@ -3,7 +3,7 @@
 
 const ESC = String.fromCharCode(27);
 const SEQ = {
-  enter: '\r', tab: '\t', ctrlc: String.fromCharCode(3), esc: ESC,
+  enter: '\r', tab: '\t', shifttab: `${ESC}[Z`, ctrlc: String.fromCharCode(3), ctrld: String.fromCharCode(4), esc: ESC,
   up: `${ESC}[A`, down: `${ESC}[B`, right: `${ESC}[C`, left: `${ESC}[D`,
 };
 

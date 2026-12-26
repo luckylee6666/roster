@@ -103,6 +103,10 @@ pub struct SessionMeta {
     pub tool: String,
     #[serde(skip)]
     pub cwd: String,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub attention: bool,
 }
 
 /// 一段终端输出（base64，避免切断转义序列 / 多字节字符）。
@@ -198,6 +202,16 @@ impl RemoteHub {
             .map(|mut s| s.drain().map(|(_, pty)| pty).collect())
             .unwrap_or_default();
         drop(drained);
+    }
+
+    /// 更新会话的忙/待处理状态，供手机远程列表实时区分「待处理 / 运行中」。
+    pub fn set_session_activity(&self, id: &str, busy: bool, attention: bool) {
+        if let Ok(mut metas) = self.metas.lock() {
+            if let Some(meta) = metas.get_mut(id) {
+                meta.busy = busy;
+                meta.attention = attention;
+            }
+        }
     }
 
     /// 由 reader 线程调用：把一段输出同时广播给 WS 客户端并追加进滚动缓存。
@@ -897,6 +911,8 @@ mod tests {
                 name: "demo".into(),
                 tool: "codex".into(),
                 cwd: "/tmp".into(),
+                busy: false,
+                attention: false,
             },
         );
         hub.cleanup_session("s1");
