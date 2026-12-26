@@ -2631,7 +2631,7 @@ fn terminal_create(
         cmd.cwd(&cwd);
     }
     cmd.env("TERM", "xterm-256color");
-    proxy_settings::apply_to_command(&mut cmd);
+    let proxy = proxy_settings::apply_to_command(&mut cmd);
 
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
         crate::log_error!(
@@ -2650,13 +2650,10 @@ fn terminal_create(
         } else {
             cwd.as_str()
         },
-        {
-            let proxy = proxy_settings::load_settings();
-            if proxy.enabled && !proxy.url.is_empty() {
-                proxy_settings::redact_proxy_url(&proxy.url)
-            } else {
-                "off".into()
-            }
+        if proxy.enabled && !proxy.url.is_empty() {
+            proxy_settings::redact_proxy_url(&proxy.url)
+        } else {
+            "off".into()
         }
     );
 
@@ -2724,7 +2721,10 @@ fn terminal_create(
     let hub_evt = state.hub.clone();
     let act_evt = state.activity.clone();
     let ctxwin_evt = state.ctx_window.clone();
+    let exit_tool = sess_tool;
     std::thread::spawn(move || {
+        let started_at = Instant::now();
+        let mut read_error = None;
         let mut buf = [0u8; 8192];
         loop {
             match reader.read(&mut buf) {
@@ -2756,8 +2756,29 @@ fn terminal_create(
                         }
                     }
                 }
-                Err(_) => break,
+                Err(error) => {
+                    read_error = Some(error.to_string());
+                    break;
+                }
             }
+        }
+        // 主动 close 会先从 sessions 移除；仍存在说明是子进程自己退出或读取异常。
+        let unexpected_exit = hub_evt
+            .sessions
+            .lock()
+            .map(|map| map.contains_key(&sid))
+            .unwrap_or(false);
+        let elapsed_ms = started_at.elapsed().as_millis();
+        if let Some(err) = read_error {
+            if unexpected_exit {
+                crate::log_warn!(
+                    "终端读取异常退出：id={sid} tool={exit_tool} elapsed={elapsed_ms}ms error={err}"
+                );
+            }
+        } else if unexpected_exit && elapsed_ms < 10_000 {
+            crate::log_warn!(
+                "终端会话较快退出：id={sid} tool={exit_tool} elapsed={elapsed_ms}ms（EOF）"
+            );
         }
         let _ = app_evt.emit("terminal-exit", &sid);
         hub_evt.mark_exit(&sid);

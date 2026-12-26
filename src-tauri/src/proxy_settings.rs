@@ -256,11 +256,12 @@ pub fn save_settings(raw: ProxySettings) -> Result<ProxySettings, String> {
     Ok(settings)
 }
 
-pub fn apply_to_command(cmd: &mut CommandBuilder) {
+pub fn apply_to_command(cmd: &mut CommandBuilder) -> ProxySettings {
     let settings = load_settings();
     for (key, value) in env_pairs(&settings) {
         cmd.env(key, value);
     }
+    settings
 }
 
 #[cfg(test)]

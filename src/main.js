@@ -170,10 +170,16 @@ function appLog(level, msg) {
   // .catch 兜底：app_log 自身若被拒，绝不能再冒泡成 unhandledrejection（否则会自我放大成日志风暴）
   try { invoke('app_log', { level, msg: String(msg) }).catch(() => {}); } catch (_) {}
 }
+function formatErrorStack(err) {
+  const raw = err && typeof err.stack === 'string' ? err.stack : '';
+  if (!raw) return '';
+  const compact = raw.split('\n').map(line => line.trim()).filter(Boolean).slice(0, 4).join(' | ');
+  return compact ? ` | stack: ${compact.slice(0, 600)}` : '';
+}
 window.addEventListener('error', e => {
   // 跳过资源加载错误（img/script 404 等，message 为空），只记真正的脚本错误
   if (!e.message) return;
-  appLog('error', `JS 错误：${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
+  appLog('error', `JS 错误：${e.message} @ ${e.filename}:${e.lineno}:${e.colno}${formatErrorStack(e.error)}`);
 });
 window.addEventListener('unhandledrejection', e => {
   const r = e.reason;
@@ -181,7 +187,7 @@ window.addEventListener('unhandledrejection', e => {
   if (r && r.message) detail = r.message;
   else if (typeof r === 'string') detail = r;
   else { try { detail = JSON.stringify(r); } catch (_) { detail = String(r); } }
-  appLog('error', `未处理的 Promise 拒绝：${detail}`);
+  appLog('error', `未处理的 Promise 拒绝：${detail}${formatErrorStack(r)}`);
 });
 
 let projects = [];
@@ -4516,36 +4522,92 @@ function maybeRestoreSessions() {
 async function restoreSessions(layout) {
   if (restoringSessions) return;
   restoringSessions = true;
-  let slowTimer;
+  const startedAt = Date.now();
+  const deferred = [];
+  const slowTimers = new Map();
+  const clearSlowTimer = item => {
+    const timer = slowTimers.get(item);
+    if (timer) {
+      clearTimeout(timer);
+      slowTimers.delete(item);
+    }
+  };
   try {
     const result = await restoreSessionLayout(layout, async (options, item) => {
       const autoCmd = await resumeCommandForRestoredTab(options.cwd, options.autoCmd);
+      let startupTask = null;
       const id = await createSession({
         ...options,
         name: projectTabName(options.cwd, options.name),
         autoCmd,
         restoreEntry: item,
+        onStartupTask: task => { startupTask = task; },
       });
+      if (startupTask) {
+        deferred.push({ item, task: startupTask });
+        return 'deferred';
+      }
       if (!pendingSessionLayout.includes(item)) return 'cancelled';
       return sessions.get(id)?.restorable === true;
     }, ({ phase, item, index, error }) => {
-      clearTimeout(slowTimer);
       const label = `${index + 1}/${layout.length} ${cliDisplayLabel(item.autoCmd) || '终端'}`;
       if (phase === 'start') {
-        appLog('info', `恢复终端：开始 ${label}`);
-        slowTimer = setTimeout(() => {
+        clearSlowTimer(item);
+        const timer = setTimeout(() => {
           appLog('warn', `恢复终端：${label} 等待超过 15 秒，未完成布局仍保留`);
           msg(`终端恢复仍在进行（${label}），未完成的标签已保留`, 'info');
         }, 15000);
+        slowTimers.set(item, timer);
+      } else if (phase === 'deferred') {
+        // 创建阶段已完成，继续沿用慢启动计时直到并发命令下发结算。
       } else {
-        appLog(phase === 'failure' ? 'warn' : 'info', `恢复终端：${phase === 'success' ? '成功' : phase === 'cancelled' ? '已取消' : '失败'} ${label}${error ? `（${String(error?.message || error).slice(0, 200)}）` : ''}`);
+        clearSlowTimer(item);
+        if (phase === 'failure') {
+          appLog('warn', `恢复终端：失败 ${label}${error ? `（${String(error?.message || error).slice(0, 200)}）` : ''}`);
+        } else if (phase === 'cancelled') {
+          appLog('info', `恢复终端：已取消 ${label}`);
+        }
         if (phase === 'success') pendingSessionLayout = pendingSessionLayout.filter(entry => entry !== item);
         persistSessionLayout();
       }
     });
+    if (deferred.length) {
+      const outcomes = await Promise.all(deferred.map(async ({ item, task }) => {
+        try {
+          const ok = await task;
+          if (!pendingSessionLayout.includes(item)) return 'cancelled';
+          return ok === true ? 'success' : 'failure';
+        } catch (error) {
+          if (!pendingSessionLayout.includes(item)) return 'cancelled';
+          appLog('warn', `恢复终端：启动命令失败（${String(error?.message || error).slice(0, 200)}）`);
+          return 'failure';
+        } finally {
+          clearSlowTimer(item);
+        }
+      }));
+      for (let i = 0; i < outcomes.length; i++) {
+        const outcome = outcomes[i];
+        const { item } = deferred[i];
+        if (outcome === 'success') {
+          result.succeeded++;
+          pendingSessionLayout = pendingSessionLayout.filter(entry => entry !== item);
+        } else if (outcome === 'cancelled') {
+          result.cancelled++;
+        } else {
+          result.failed++;
+        }
+      }
+      persistSessionLayout();
+    }
+    const elapsedMs = Date.now() - startedAt;
+    appLog(
+      result.failed ? 'warn' : 'info',
+      `恢复终端完成：成功 ${result.succeeded}/${layout.length}，失败 ${result.failed}，已取消 ${result.cancelled}，耗时 ${elapsedMs} ms`,
+    );
     msg(`终端恢复完成：成功 ${result.succeeded} 个，失败 ${result.failed} 个${result.failed ? '（已保留，下次可重试）' : ''}${result.cancelled ? `，已取消 ${result.cancelled} 个` : ''}`, result.failed ? 'info' : 'success');
   } finally {
-    clearTimeout(slowTimer);
+    for (const timer of slowTimers.values()) clearTimeout(timer);
+    slowTimers.clear();
     restoringSessions = false;
   }
 }
@@ -7021,7 +7083,7 @@ async function closeSession(id) {
   return closed;
 }
 
-async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry = null, initialPrompt = '' }) {
+async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry = null, initialPrompt = '', onStartupTask = null }) {
   await bindTermEvents();
   const id = `term-${Date.now()}-${++termSeq}`;
   const label = name || `终端 ${termSeq}`;
@@ -7143,6 +7205,23 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
   if ((autoCmd || '').trim().split(/\s+/)[0] === 'claude') {
     setTimeout(updateContextBadges, 6000);
   }
+  const handleStartupFailure = e => {
+    appLog('warn', `终端启动失败（${id}）：${String(e?.message || e).slice(0, 200)}`);
+    inputBuffer.markFailed();
+    session.status = 'failed';
+    session.restorable = false;
+    // A failed startup can still own a PTY; never leave it running behind the
+    // failed tab while retaining the original layout for a later retry.
+    void invoke('terminal_close', { id }).catch(() => {});
+    if (sessions.get(id) !== session) return false; // user already closed/disposed it
+    tabEl.classList.add('failed');
+    ensureActiveTabVisible();
+    updateTerminalPaneStatus(session);
+    characterTheme.handleTerminalEvent('failure');
+    persistSessionLayout();
+    term.write(`\r\n\x1b[31m启动失败: ${e}\x1b[0m\r\n`);
+    return false;
+  };
 
   try {
     // tool 只传工具名（命令首词，如 claude），不传整条命令——手机端用作标签/图标
@@ -7174,29 +7253,25 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
         proxyHook = String(hook?.command || '').trim();
       } catch (_) {}
     }
-    if (!initialPrompt && (autoCmd || proxyHook)) {
-      await new Promise(resolve => setTimeout(resolve, 400));
+    const runStartup = async () => {
+      if (!initialPrompt && (autoCmd || proxyHook)) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+      const startup = initialPrompt ? '' : (proxyHook ? `${proxyHook}\r` : '') + (autoCmd ? `${autoCmd}\r` : '');
+      if (sessions.get(id) !== session || session.status === 'exited') throw new Error('终端在启动期间已关闭');
+      if (!await inputBuffer.markReady(startup)) throw new Error('启动命令发送失败');
+      session.restorable = session.status !== 'exited' && sessions.get(id) === session;
+      persistSessionLayout();
+      return session.restorable;
+    };
+    if (typeof onStartupTask === 'function') {
+      // 批量恢复时按序先建 PTY 与标签，再把 400ms 等待与发命令交回上层并发结算。
+      onStartupTask(runStartup().catch(handleStartupFailure));
+    } else {
+      await runStartup();
     }
-    const startup = initialPrompt ? '' : (proxyHook ? `${proxyHook}\r` : '') + (autoCmd ? `${autoCmd}\r` : '');
-    if (sessions.get(id) !== session || session.status === 'exited') throw new Error('终端在启动期间已关闭');
-    if (!await inputBuffer.markReady(startup)) throw new Error('启动命令发送失败');
-    session.restorable = session.status !== 'exited' && sessions.get(id) === session;
-    persistSessionLayout();
   } catch (e) {
-    appLog('warn', `终端启动失败（${id}）：${String(e?.message || e).slice(0, 200)}`);
-    inputBuffer.markFailed();
-    session.status = 'failed';
-    session.restorable = false;
-    // A failed startup can still own a PTY; never leave it running behind the
-    // failed tab while retaining the original layout for a later retry.
-    void invoke('terminal_close', { id }).catch(() => {});
-    if (sessions.get(id) !== session) return id; // user already closed/disposed it
-    tabEl.classList.add('failed');
-    ensureActiveTabVisible();
-    updateTerminalPaneStatus(session);
-    characterTheme.handleTerminalEvent('failure');
-    persistSessionLayout();
-    term.write(`\r\n\x1b[31m启动失败: ${e}\x1b[0m\r\n`);
+    handleStartupFailure(e);
   }
 
   refreshExpandedHistoryCards();

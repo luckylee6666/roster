@@ -66,7 +66,7 @@ test('真实主流程恢复五条布局：命令生成导入齐全，每条都�
   assert.match(h.calls[1].autoCmd, /codex .* resume --last/);
   assert.equal(h.calls[2].autoCmd, 'claude --continue');
   assert.ok(h.snapshots.every(snapshot => snapshot.length === 5), '处理中不重复、不遗失');
-  assert.equal(h.logs.filter(log => log.text.includes('成功')).length, 5);
+  assert.equal(h.logs.filter(log => log.text.includes('恢复终端完成：成功 5/5')).length, 1);
   assert.match(h.messages.at(-1), /成功 5 个，失败 0 个/);
 });
 
@@ -78,7 +78,8 @@ test('显式失败和抛错都保留原条目，后续标签继续恢复并记�
   assert.deepEqual([h.saved()[1], h.saved()[3]], [layout[1], layout[3]]);
   assert.deepEqual(h.saved().map(entry => entry.cwd), layout.map(entry => entry.cwd), '失败后成功不应改变布局顺序');
   assert.equal(h.saved().length, 5);
-  assert.equal(h.logs.filter(log => log.text.includes('失败')).length, 2);
+  assert.equal(h.logs.filter(log => log.text.includes('恢复终端：失败')).length, 2);
+  assert.equal(h.logs.filter(log => log.text.includes('恢复终端完成：成功 3/5，失败 2')).length, 1);
   assert.match(h.messages.at(-1), /成功 3 个，失败 2 个/);
   // Closing all successful tabs must not erase the failed originals.
   h.sessions.clear();
@@ -134,6 +135,58 @@ test('恢复过程中主动关闭标签，不在下次复活且不计为失败',
   assert.match(h.messages.at(-1), /成功 4 个，失败 0 个，已取消 1 个/);
   const finalize = main.slice(main.indexOf('function finalizeSessionClose('), main.indexOf('async function closeSession('));
   assert.match(finalize, /forgetPendingSessionRestore\(session\)/);
+});
+
+test('并发延迟启动任务结算时保持原顺序，并正确区分成功、失败与中途取消', async () => {
+  let saved = JSON.stringify(layout.slice(0, 3));
+  let prompt;
+  const sessions = new Map();
+  const logs = [];
+  const messages = [];
+  const order = [];
+  let api;
+  const deps = {
+    ...Object.fromEntries(imports.map(key => [key, restore[key]])),
+    cliDisplayLabel, sessions, setTimeout, clearTimeout,
+    localStorage: { getItem: () => saved, setItem: (_, value) => { saved = value; } },
+    showConfirm: options => { prompt = options; },
+    appLog: (level, text) => logs.push({ level, text }),
+    msg: text => messages.push(text),
+    projectTabName: (_, name) => name,
+    cliLaunchVariants: () => [],
+    loadProjectSessionHistory: async () => ({ groups: [] }),
+    latestResumableHistorySession,
+    latestHistorySession,
+    createSession: async options => {
+      const idx = order.length;
+      const id = `tab-${idx}`;
+      order.push(options.cwd);
+      const session = { ...options, tool: options.autoCmd, restorable: false, restoreEntry: options.restoreEntry };
+      sessions.set(id, session);
+      if (options.onStartupTask) {
+        options.onStartupTask((async () => {
+          await new Promise(resolve => setTimeout(resolve, idx === 0 ? 40 : 10));
+          if (idx === 1) {
+            api.forgetPendingSessionRestore(session);
+            sessions.delete(id);
+            return false;
+          }
+          if (idx === 2) return false;
+          session.restorable = true;
+          return true;
+        })());
+      }
+      return id;
+    },
+  };
+  api = new Function(...Object.keys(deps), `${source}\nreturn { maybeRestoreSessions, restoreSessions, forgetPendingSessionRestore };`)(...Object.values(deps));
+  api.maybeRestoreSessions();
+  await prompt.onConfirm();
+  assert.deepEqual(order, ['/project/0', '/project/1', '/project/2']);
+  // idx=0 已成功恢复保留在当前会话中，idx=1 取消不复活，idx=2 失败保留原待恢复项供下次重试。
+  assert.deepEqual(JSON.parse(saved).map(entry => entry.cwd), ['/project/0', '/project/2']);
+  assert.match(messages.at(-1), /成功 1 个，失败 1 个.*已取消 1 个/);
+  assert.equal(logs.filter(log => log.text.includes('恢复终端完成：成功 1/3，失败 1，已取消 1')).length, 1);
 });
 
 test('损坏布局项被过滤，合法空目录终端保留', () => {

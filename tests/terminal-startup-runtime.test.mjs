@@ -9,7 +9,7 @@ const creationStart = main.indexOf('async function createSession(');
 const startupStart = main.indexOf('    // tool 只传工具名', creationStart);
 const startupCode = main.slice(startupStart, main.indexOf('  } catch (e) {', startupStart));
 
-async function runStartup(initialPrompt, exitImmediately = false) {
+async function runStartup(initialPrompt, exitImmediately = false, onStartupTask = null) {
   const calls = [], writes = [];
   const session = { status: 'running', restorable: false, tool: 'cmd', cwd: '/project', name: '项目' };
   const inputBuffer = createTerminalInputBuffer({ send: async data => writes.push(data) });
@@ -17,6 +17,8 @@ async function runStartup(initialPrompt, exitImmediately = false) {
   const deps = {
     id: 'id', cwd: '/project', label: '项目', autoCmd: 'cmd', initialPrompt, normalizeCliToolName,
     term: { cols: 80, rows: 24 }, session, sessions, inputBuffer, projects: [],
+    onStartupTask,
+    handleStartupFailure: error => { session.status = 'failed'; session.restorable = false; throw error; },
     characterTheme: { setState: () => {} }, fitSession: () => {}, persistSessionLayout: () => {},
     setTimeout: callback => callback(),
     invoke: async (method, args) => {
@@ -54,6 +56,16 @@ test('普通终端继续原有shell启动路径，不传原生初始消息', asy
   assert.equal(result.error, null);
   assert.equal(Object.hasOwn(result.calls[0].args, 'initialPrompt'), false);
   assert.equal(result.calls[1].method, 'get_proxy_shell_hook');
+  assert.deepEqual(result.writes, ['cmd\r']);
+});
+
+test('批量恢复传入 onStartupTask 时先交回启动任务，待结算后标记可恢复并发送命令', async () => {
+  let deferred = null;
+  const result = await runStartup('', false, task => { deferred = task; });
+  assert.equal(result.error, null);
+  assert.ok(deferred && typeof deferred.then === 'function');
+  assert.equal(await deferred, true);
+  assert.equal(result.session.restorable, true);
   assert.deepEqual(result.writes, ['cmd\r']);
 });
 
