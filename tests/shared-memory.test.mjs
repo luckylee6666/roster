@@ -87,3 +87,35 @@ test('关闭面板保留未确认草稿，关闭共享需要独立确认',async(
   f.setConfirm(true);f.el('shared-memory-enabled').checked=false;await f.el('shared-memory-enabled').fire('change');
   assert.deepEqual(f.calls.find(c=>c.command==='shared_memory_set_enabled').payload,{projectId:'a',enabled:false});
 });
+
+test('共享记忆支持 document 级 Esc 关闭，且保存/切换失败同步写入 alert 反馈区',async()=>{
+  const nodes=new Map();const el=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
+  const docListeners=[];
+  const controller=installSharedMemory({
+    document:{
+      getElementById:el,
+      createElement:()=>new Element(),
+      addEventListener:(k,fn)=>{if(k==='keydown')docListeners.push(fn);},
+    },
+    confirm:async()=>true,
+    notify(){},
+    invoke:async(command)=>{
+      if(command==='shared_memory_state')return{enabled:true,directory:'/memory/p',files:[{name:'MEMORY.md',bytes:5}],warning:''};
+      if(command==='shared_memory_read')return{name:'MEMORY.md',content:'old'};
+      if(command==='shared_memory_backups')return[];
+      if(command==='shared_memory_save')throw new Error('磁盘已满');
+      throw new Error(command);
+    },
+  });
+  await controller.open({id:'a',name:'A'});
+  el('shared-memory-content').value='new';
+  await el('shared-memory-save').fire('click');
+  assert.equal(el('shared-memory-feedback').textContent,'磁盘已满','保存失败必须同步写入 feedback 警报区');
+
+  // 恢复无脏修改后，任意焦点按 document Escape 应能关闭弹窗
+  el('shared-memory-content').value='old';
+  let prevented=false;
+  for(const fn of docListeners)await fn({key:'Escape',defaultPrevented:false,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.equal(el('shared-memory-overlay').classes.has('active'),false);
+});

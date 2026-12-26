@@ -61,12 +61,12 @@ pub fn normalize_project_cwd(cwd: &str) -> String {
     }
 }
 
-/// Claude Code 把项目路径编码成 `~/.claude/projects` 目录名：`/`、`\` 和 `.` 换成 `-`。
+/// Claude Code 把项目路径编码成 `~/.claude/projects` 目录名：`/`、`\`、`.` 和 Windows 盘符 `:` 换成 `-`。
 pub fn encode_claude_project_dir(cwd: &str) -> String {
     normalize_project_cwd(cwd)
         .chars()
         .map(|c| {
-            if c == '/' || c == '\\' || c == '.' {
+            if matches!(c, '/' | '\\' | '.' | ':') {
                 '-'
             } else {
                 c
@@ -338,6 +338,8 @@ fn write_if_changed(path: &Path, next: &str) -> io::Result<()> {
     match options.open(path) {
         Ok(mut file) => {
             file.read_to_string(&mut current)?;
+            // 尽早释放原文件句柄：Windows 上 ReplaceFileW 遇到仍打开的句柄会报 ERROR_SHARING_VIOLATION。
+            drop(file);
             if current == next {
                 return Ok(());
             }
@@ -842,5 +844,28 @@ mod tests {
         assert!(error.contains("只读"), "{error}");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "# 约束\n");
+    }
+
+    #[test]
+    fn encode_claude_project_dir_escapes_windows_drive_colon() {
+        assert_eq!(
+            encode_claude_project_dir(r"C:\Users\lucky\app"),
+            "C--Users-lucky-app"
+        );
+        assert_eq!(
+            encode_claude_project_dir("/Users/lucky/my.app"),
+            "-Users-lucky-my-app"
+        );
+    }
+
+    #[test]
+    fn write_if_changed_replaces_existing_file_content() {
+        let (root, _home) = temp_home();
+        let path = root.path().join("AGENTS.md");
+        fs::write(&path, "# 旧版本\n").unwrap();
+        write_if_changed(&path, "# 新版本\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# 新版本\n");
+        write_if_changed(&path, "# 新版本\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# 新版本\n");
     }
 }

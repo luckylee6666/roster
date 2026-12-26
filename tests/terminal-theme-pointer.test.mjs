@@ -226,3 +226,26 @@ test('拖左栏分隔条与分屏分隔条时隐藏伴随光环，保留系统�
   }
   controller.destroy();
 });
+
+test('companion 与分屏拖拽状态类同样恢复系统 resize 光标', () => {
+  const document = new FakeDocument();
+  const window = new FakeWindow();
+  const dock = new FakeElement();
+  const controller = installThemePointer(dock, {
+    document,
+    window,
+    now: () => 100,
+    random: () => 0.5,
+    setTimeout: () => {},
+  });
+  controller.applyTheme({ cursor: 'sakura', clickFx: false, effect: 'sakura' });
+  for (const cls of ['is-companion-resizing', 'is-pane-resizing']) {
+    dock.classList.add(cls);
+    dock.dispatch('pointermove', {
+      pointerType: 'mouse', clientX: 80, clientY: 90, target: normalTarget,
+    });
+    assert.equal(dock.classList.contains('is-theme-pointer-active'), false, `${cls} 期间不显示自定义指针`);
+    dock.classList.remove(cls);
+  }
+  controller.destroy();
+});

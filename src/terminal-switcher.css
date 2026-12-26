@@ -180,6 +180,8 @@
 .terminal-dock[data-center-view="projects"] #snippet-quick,
 .terminal-dock[data-center-view="projects"] #terminal-tree,
 .terminal-dock[data-center-view="projects"] #tree-splitter,
+.terminal-dock[data-center-view="projects"] #file-preview,
+.terminal-dock[data-center-view="projects"] .terminal-pane-splitter,
 .terminal-dock[data-center-view="projects"] .term-body {
   display: none !important;
 }

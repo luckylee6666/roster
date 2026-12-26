@@ -163,7 +163,8 @@ if (shell) {
   $('switchHostBtn').addEventListener('click', () => shell.openConnect());
 }
 
-const urlPin = new URLSearchParams(location.search).get('pin');
+const params = new URLSearchParams(location.search);
+const urlPin = params.get('k') || params.get('pin');
 if (urlPin) {
   history.replaceState(null, '', location.pathname);
   $('pinInput').value = urlPin;

@@ -56,6 +56,12 @@ pub(crate) fn validate_opened_project_file(project: &Path, file: &fs::File) -> R
 #[cfg(windows)]
 pub(crate) fn open_project_regular_file(project: &Path, target: &Path) -> Result<fs::File, String> {
     let file = fs::File::open(target).map_err(|_| "路径无法安全读取".to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "路径无法安全读取".to_string())?;
+    if !meta.is_file() {
+        return Err("路径不是普通文件".into());
+    }
     validate_opened_project_file(project, &file)?;
     Ok(file)
 }
@@ -145,5 +151,70 @@ pub(crate) fn open_project_regular_file(project: &Path, target: &Path) -> Result
         return Err("路径无法安全读取".into());
     }
     // SAFETY: openat returned a new owned fd on success.
-    Ok(unsafe { fs::File::from_raw_fd(fd) })
+    let file = unsafe { fs::File::from_raw_fd(fd) };
+    let meta = file
+        .metadata()
+        .map_err(|_| "路径无法安全读取".to_string())?;
+    if !meta.is_file() {
+        return Err("路径不是普通文件".into());
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn opens_regular_file_inside_project_and_rejects_directory_or_outside() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let nested = root.path().join("src");
+        fs::create_dir_all(&nested).unwrap();
+        let file_path = nested.join("app.txt");
+        fs::write(&file_path, b"hello").unwrap();
+        let outside_file = outside.path().join("secret.txt");
+        fs::write(&outside_file, b"secret").unwrap();
+
+        let canon_root = fs::canonicalize(root.path()).unwrap();
+        let canon_file = fs::canonicalize(&file_path).unwrap();
+        let canon_dir = fs::canonicalize(&nested).unwrap();
+        let canon_outside = fs::canonicalize(&outside_file).unwrap();
+
+        let mut file = open_project_regular_file(&canon_root, &canon_file).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "hello");
+
+        assert!(open_project_regular_file(&canon_root, &canon_dir).is_err());
+        assert!(open_project_regular_file(&canon_root, &canon_outside).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_file_parent_dir_and_fifo() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, b"nope").unwrap();
+        let canon_root = fs::canonicalize(root.path()).unwrap();
+
+        let link_file = canon_root.join("link.txt");
+        symlink(&secret, &link_file).unwrap();
+        assert!(open_project_regular_file(&canon_root, &link_file).is_err());
+
+        let link_dir = canon_root.join("escape");
+        symlink(outside.path(), &link_dir).unwrap();
+        assert!(open_project_regular_file(&canon_root, &link_dir.join("secret.txt")).is_err());
+
+        let fifo_path = canon_root.join("pipe.fifo");
+        let fifo_c = CString::new(fifo_path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        assert!(open_project_regular_file(&canon_root, &fifo_path).is_err());
+    }
 }

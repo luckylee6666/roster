@@ -9,6 +9,7 @@ export const NATIVE_ESC_OVERLAY_SELECTORS = [
   '#workspace-mode-menu.active',
   '#project-context-menu.active',
   '#term-tab-context-menu.active',
+  '#tree-context-menu.active',
   '#project-cli-picker.active',
   '.cli-launch-menu',
   '.term-diy.active',

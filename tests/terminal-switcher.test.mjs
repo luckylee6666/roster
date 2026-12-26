@@ -13,7 +13,7 @@ import {
   sessionsForProjectSplit,
   stepSidebarSearchIndex,
 } from '../src/terminal-project-nav.js';
-import { switcherGroups } from '../src/terminal-switcher.js';
+import { createTerminalSwitcher, switcherGroups } from '../src/terminal-switcher.js';
 
 const rows = [
   { id: 'a', project: '直播', cwd: '/studio/live', name: '排版', tool: 'agy', status: 'running' },
@@ -694,4 +694,132 @@ test('运行中列表支持按住拖拽重排优先级、延迟后台刷新、�
   } finally {
     globalThis.document = prevDocument;
   }
+});
+
+test('switcherGroups 保留 lastUsed 字段，使点击项目名按 MRU 切回最近终端', () => {
+  const [group] = switcherGroups([
+    { id: 'old', project: 'Roster', cwd: '/git/roster', name: 'Roster', tool: 'claude', status: 'running', lastUsed: 3 },
+    { id: 'recent', project: 'Roster', cwd: '/git/roster', name: 'Roster', tool: 'codex', status: 'running', lastUsed: 12 },
+  ], '');
+  assert.equal(group.rows[0].lastUsed, 3);
+  assert.equal(group.rows[1].lastUsed, 12);
+  assert.equal(preferredProjectTerminal(group.rows).id, 'recent');
+});
+
+test('createTerminalSwitcher 支持打开、过滤、IME 保护、键盘导航、异步防竞态与失焦关闭', async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let focused = null;
+  const fakeDoc = {
+    createElement: tag => {
+      const el = createFakeElement(tag);
+      el.ownerDocument = fakeDoc;
+      el.removeAttribute = () => {};
+      el.focus = () => { focused = el; };
+      const origAppend = el.append;
+      el.append = (...items) => {
+        for (const item of items) {
+          if (item?.tagName === 'FRAGMENT') origAppend(...item.children);
+          else origAppend(item);
+        }
+      };
+      return el;
+    },
+    createDocumentFragment: () => {
+      const frag = createFakeElement('fragment');
+      return frag;
+    },
+    addEventListener: (type, fn) => {
+      const arr = docListeners.get(type) || [];
+      arr.push(fn);
+      docListeners.set(type, arr);
+    },
+    dispatch: (type, event) => {
+      for (const fn of docListeners.get(type) || []) fn(event);
+    },
+  };
+  fakeDoc.defaultView = {
+    innerHeight: 720,
+    addEventListener: (type, fn) => {
+      const arr = winListeners.get(type) || [];
+      arr.push(fn);
+      winListeners.set(type, arr);
+    },
+  };
+  const button = fakeDoc.createElement('button');
+  const panel = fakeDoc.createElement('div');
+  const input = fakeDoc.createElement('input');
+  const list = fakeDoc.createElement('div');
+  list.id = 'switcher-list';
+  panel.append(input, list);
+
+  let sampleRows = [
+    { id: 't1', project: 'Alpha', cwd: '/p/alpha', name: 'Alpha', tool: 'claude', status: 'running', active: true, lastUsed: 10 },
+    { id: 't2', project: 'Beta', cwd: '/p/beta', name: 'Beta', tool: 'codex', status: 'running', active: false, attention: true, lastUsed: 9 },
+  ];
+  const activated = [];
+  const floatingStates = [];
+  const switcher = createTerminalSwitcher({
+    button,
+    panel,
+    input,
+    list,
+    getRows: () => sampleRows,
+    activate: id => activated.push(id),
+    setFloating: open => { floatingStates.push(open); return true; },
+  });
+
+  assert.equal(panel.hidden, true);
+  button.click();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(panel.hidden, false);
+  assert.equal(focused, input);
+  assert.deepEqual(floatingStates, [true]);
+
+  // ArrowDown 移到第二项并 Enter 选中激活
+  fakeDoc.dispatch('keydown', { key: 'ArrowDown', target: input, preventDefault: () => {} });
+  fakeDoc.dispatch('keydown', { key: 'Enter', target: input, preventDefault: () => {} });
+  assert.deepEqual(activated, ['t2']);
+  assert.equal(panel.hidden, true);
+  assert.deepEqual(floatingStates, [true, false]);
+
+  // 重新打开并测试 IME 组合期间不提前过滤、Escape 归还焦点到按钮
+  button.click();
+  await Promise.resolve();
+  await Promise.resolve();
+  input.dispatch('compositionstart', {});
+  input.value = 'beta';
+  input.dispatch('input', {});
+  assert.equal(list.children.length, 2, 'IME 组合期间不触发过早过滤');
+  input.dispatch('compositionend', {});
+  assert.equal(list.children.length, 1, 'IME 结束后立即按关键词过滤');
+  fakeDoc.dispatch('keydown', { key: 'Escape', target: input, preventDefault: () => {} });
+  assert.equal(panel.hidden, true);
+  assert.equal(focused, button);
+
+  // 异步 getRows 竞态：先发后到的旧结果不得覆盖新结果
+  let resolveOld;
+  let callIndex = 0;
+  const asyncList = fakeDoc.createElement('div');
+  const asyncSwitcher = createTerminalSwitcher({
+    button: fakeDoc.createElement('button'),
+    panel: fakeDoc.createElement('div'),
+    input: fakeDoc.createElement('input'),
+    list: asyncList,
+    getRows: () => {
+      callIndex += 1;
+      if (callIndex === 1) return new Promise(r => { resolveOld = r; });
+      return Promise.resolve([{ id: 'new-only', project: 'New', cwd: '/new', name: 'New', tool: 'agy', status: 'running' }]);
+    },
+    activate: () => {},
+  });
+  const firstReq = asyncSwitcher.refresh(true);
+  const secondReq = asyncSwitcher.refresh(true);
+  await secondReq;
+  resolveOld([{ id: 'stale-old', project: 'Old', cwd: '/old', name: 'Old', tool: 'claude', status: 'running' }]);
+  await firstReq;
+  assert.equal(asyncList.children.length, 1);
+  assert.equal(asyncList.children[0].dataset.cwd, '/new', '先发后到的旧异步结果不得覆盖新列表');
+  switcher.close();
 });

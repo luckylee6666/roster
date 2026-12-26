@@ -576,9 +576,74 @@ fn rename_group(state: State<Mutex<AppState>>, old: String, new: String) -> Resu
     Ok(())
 }
 
+fn background_command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// 验证文件树/预览/打开目录的目标路径必须位于已保存项目或当前活跃终端目录内，
+/// 返回 `(canonical_root, canonical_target)`，防止主 WebView 越界访问任意系统路径。
+fn scoped_workspace_path(
+    app_state: &AppState,
+    term_state: &TerminalState,
+    path: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    let target = fs::canonicalize(Path::new(path)).map_err(|e| e.to_string())?;
+    let mut roots: Vec<PathBuf> = app_state
+        .projects
+        .iter()
+        .filter_map(|project| fs::canonicalize(&project.local_path).ok())
+        .collect();
+    if let Ok(metas) = term_state.hub.metas.lock() {
+        let home = dirs::home_dir().and_then(|h| fs::canonicalize(h).ok());
+        for meta in metas.values() {
+            if meta.cwd.trim().is_empty() {
+                continue;
+            }
+            if let Ok(canon) = fs::canonicalize(&meta.cwd) {
+                // 不把整个家目录或文件系统根当作宽松访问白名单。
+                if canon.parent().is_none() || home.as_ref().is_some_and(|h| h == &canon) {
+                    continue;
+                }
+                if !roots.contains(&canon) {
+                    roots.push(canon);
+                }
+            }
+        }
+    }
+    if let Some(root) = roots
+        .into_iter()
+        .find(|root| target == *root || target.starts_with(root))
+    {
+        Ok((root, target))
+    } else {
+        Err("只能访问已保存项目或活跃终端工作区内的路径".into())
+    }
+}
+
 #[tauri::command]
-fn open_folder(path: String) -> Result<(), String> {
-    opener::open(&path).map_err(|e| e.to_string())
+async fn open_folder(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+) -> Result<(), String> {
+    let (_, target) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &path)?
+    };
+    if !target.is_dir() {
+        return Err("只能打开存在的文件夹".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || opener::open(&target).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -589,66 +654,6 @@ fn open_folder_dialog() -> Result<String, String> {
         .ok_or_else(|| "未选择文件夹".to_string())?;
 
     Ok(folder.to_string_lossy().to_string())
-}
-
-/// 把路径包成单引号 shell 字面量（转义内部单引号），
-/// 防止空格、`;`、反引号、`$()` 等破坏命令或被注入执行。
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// 拉起外部进程后必须有人 wait，否则进程退出后会留成僵尸；这里只回收状态，
-/// 不阻塞命令本身。
-fn reap_in_background(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-}
-
-#[tauri::command]
-fn open_terminal(path: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        // 两层转义：先 shell 单引号包路径，再为 AppleScript 字符串转义 \ 和 "
-        let cmd = format!("cd {} && claude", shell_quote(&path));
-        let as_escaped = cmd.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!(
-            "tell application \"Terminal\"\n\tactivate\n\tdo script \"{}\"\nend tell",
-            as_escaped
-        );
-        let child = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        reap_in_background(child);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // bash -c 收到独立 argv，路径再用单引号包裹，无嵌套引号问题
-        let child = std::process::Command::new("x-terminal-emulator")
-            .args([
-                "-e",
-                "bash",
-                "-c",
-                &format!("cd {} && claude; exec bash", shell_quote(&path)),
-            ])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        reap_in_background(child);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        // 不要拼 `cd /d "…" && claude`：路径里出现引号或 & 会被 cmd 拆成额外命令。
-        // 让 cmd 以项目目录为工作目录启动新窗口，路径不再进命令行字符串。
-        let child = std::process::Command::new("cmd")
-            .args(["/C", "start", "cmd", "/K", "claude"])
-            .current_dir(&path)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        reap_in_background(child);
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -780,26 +785,41 @@ fn pick_theme_image() -> Result<Option<String>, String> {
     Ok(Some(name))
 }
 
+fn is_safe_theme_image_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains(':') {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 /// 读取已导入的主题背景图，返回 data URL（前端直接用作 background-image）。
 #[tauri::command]
-fn load_theme_image(name: String) -> Result<String, String> {
-    // 防目录穿越：只允许纯文件名
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
+async fn load_theme_image(name: String) -> Result<String, String> {
+    // 防目录穿越与 Windows 盘符前缀（如 `D:foo.png`）：只允许单个普通文件名
+    if !is_safe_theme_image_name(&name) {
         return Err("非法文件名".to_string());
     }
-    let path = theme_image_dir().join(&name);
-    let bytes = read_binary_file_bounded(&path, MAX_THEME_IMAGE_SIZE, "主题图片过大（>16MB）")
-        .map_err(|e| format!("读取背景图失败：{e}"))?;
-    let mime = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        _ => "image/png",
-    };
-    use base64::Engine as _;
-    Ok(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = theme_image_dir().join(&name);
+        let bytes = read_binary_file_bounded(&path, MAX_THEME_IMAGE_SIZE, "主题图片过大（>16MB）")
+            .map_err(|e| format!("读取背景图失败：{e}"))?;
+        let mime = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            _ => "image/png",
+        };
+        use base64::Engine as _;
+        Ok(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -812,58 +832,62 @@ pub struct ScannedProject {
 }
 
 #[tauri::command]
-fn scan_directory(path: String) -> Result<Vec<ScannedProject>, String> {
-    let dir = std::path::Path::new(&path);
-    if !dir.is_dir() {
-        return Err("路径不是目录".to_string());
-    }
-
-    let dir_name = dir
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-
-    let mut results = Vec::new();
-
-    // 检查当前目录是否本身就是 git 仓库
-    if dir.join(".git").exists() {
-        let remote = read_git_remote(dir);
-        results.push(ScannedProject {
-            name: dir_name.clone(),
-            path: dir.to_string_lossy().to_string(),
-            remote_url: remote,
-            group: String::new(),
-        });
-        return Ok(results);
-    }
-
-    // 扫描子目录
-    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
-    for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let entry_path = entry.path();
-        if !entry_path.is_dir() {
-            continue;
+async fn scan_directory(path: String) -> Result<Vec<ScannedProject>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = std::path::Path::new(&path);
+        if !dir.is_dir() {
+            return Err("路径不是目录".to_string());
         }
-        // 跳过隐藏目录
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
-            continue;
-        }
-        if entry_path.join(".git").exists() {
-            let remote = read_git_remote(&entry_path);
+
+        let dir_name = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+
+        let mut results = Vec::new();
+
+        // 检查当前目录是否本身就是 git 仓库
+        if dir.join(".git").exists() {
+            let remote = read_git_remote(dir);
             results.push(ScannedProject {
-                name,
-                path: entry_path.to_string_lossy().to_string(),
+                name: dir_name.clone(),
+                path: dir.to_string_lossy().to_string(),
                 remote_url: remote,
-                group: dir_name.clone(),
+                group: String::new(),
             });
+            return Ok(results);
         }
-    }
 
-    results.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(results)
+        // 扫描子目录
+        let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let entry_path = entry.path();
+            if !entry_path.is_dir() {
+                continue;
+            }
+            // 跳过隐藏目录
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if entry_path.join(".git").exists() {
+                let remote = read_git_remote(&entry_path);
+                results.push(ScannedProject {
+                    name,
+                    path: entry_path.to_string_lossy().to_string(),
+                    remote_url: remote,
+                    group: dir_name.clone(),
+                });
+            }
+        }
+
+        results.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(results)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn read_git_remote(repo_path: &std::path::Path) -> String {
@@ -915,9 +939,7 @@ struct DirEntryInfo {
 }
 
 /// 列出目录直接子项（懒加载用），目录在前、再按名称不区分大小写排序。
-#[tauri::command]
-fn list_dir(path: String) -> Result<Vec<DirEntryInfo>, String> {
-    let dir = std::path::Path::new(&path);
+fn list_dir_entries(dir: &Path) -> Result<Vec<DirEntryInfo>, String> {
     if !dir.is_dir() {
         return Err("路径不是目录".to_string());
     }
@@ -947,6 +969,21 @@ fn list_dir(path: String) -> Result<Vec<DirEntryInfo>, String> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     Ok(result)
+}
+
+#[tauri::command]
+async fn list_dir(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+) -> Result<Vec<DirEntryInfo>, String> {
+    let (_, target) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &path)?
+    };
+    tauri::async_runtime::spawn_blocking(move || list_dir_entries(&target))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[derive(Default)]
@@ -1098,30 +1135,21 @@ fn read_text_file(p: &Path) -> Result<FileContent, String> {
     })
 }
 
-/// 已保存项目内的可编辑文件：文件树只浏览项目目录，命令层再兜底复核，
-/// 防止主 WebView 被注入后把 IPC 当任意文件读写原语。
-fn editable_project_path(state: &AppState, path: &str) -> Result<PathBuf, String> {
-    let target = fs::canonicalize(Path::new(path)).map_err(|e| e.to_string())?;
-    let allowed = state.projects.iter().any(|project| {
-        fs::canonicalize(&project.local_path)
-            .map(|root| target == root || target.starts_with(&root))
-            .unwrap_or(false)
-    });
-    if !allowed {
-        return Err("只能编辑已保存项目内的文件".into());
-    }
-    Ok(target)
-}
-
 /// 读取文本文件内容预览：>1MB 截断，含 NUL 字节判为二进制拒绝。
 /// 可编辑性、换行符和 UTF-8 BOM 一并返回，前端保存时据此保持原格式。
 #[tauri::command]
-fn read_file(state: State<Mutex<AppState>>, path: String) -> Result<FileContent, String> {
-    let target = {
+async fn read_file(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+) -> Result<FileContent, String> {
+    let (_, target) = {
         let guard = state.lock().map_err(|e| e.to_string())?;
-        editable_project_path(&guard, &path)?
+        scoped_workspace_path(&guard, &term_state, &path)?
     };
-    read_text_file(&target)
+    tauri::async_runtime::spawn_blocking(move || read_text_file(&target))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(target_os = "macos")]
@@ -1156,29 +1184,42 @@ fn copy_file_metadata(path: &Path, temp: &tempfile::NamedTempFile) -> Result<(),
 
     let source = fs::File::open(path).map_err(|e| e.to_string())?;
     let metadata = source.metadata().map_err(|e| e.to_string())?;
-    let result =
-        unsafe { libc::fchown(temp.as_file().as_raw_fd(), metadata.uid(), metadata.gid()) };
-    if result != 0 {
-        return Err(format!(
-            "无法保留文件所有者或用户组，已停止保存: {}",
-            std::io::Error::last_os_error()
-        ));
+    let temp_meta = temp.as_file().metadata().map_err(|e| e.to_string())?;
+    if temp_meta.uid() != metadata.uid() || temp_meta.gid() != metadata.gid() {
+        let result =
+            unsafe { libc::fchown(temp.as_file().as_raw_fd(), metadata.uid(), metadata.gid()) };
+        if result != 0 {
+            return Err(format!(
+                "无法保留文件所有者或用户组，已停止保存: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
     }
     // fchown 可能清除 setuid/setgid 位，因此所有者复制后再恢复完整权限。
     temp.as_file()
         .set_permissions(metadata.permissions())
         .map_err(|e| format!("无法保留文件权限，已停止保存: {e}"))?;
-    for name in source
-        .list_xattr()
-        .map_err(|e| format!("无法读取文件扩展属性，已停止保存: {e}"))?
-    {
-        if let Some(value) = source
-            .get_xattr(&name)
-            .map_err(|e| format!("无法读取文件扩展属性，已停止保存: {e}"))?
-        {
-            temp.as_file()
-                .set_xattr(&name, &value)
-                .map_err(|e| format!("无法保留文件扩展属性，已停止保存: {e}"))?;
+    let xattrs = match source.list_xattr() {
+        Ok(list) => Some(list),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOTSUP)) => None,
+        Err(e) => return Err(format!("无法读取文件扩展属性，已停止保存: {e}")),
+    };
+    if let Some(names) = xattrs {
+        for name in names {
+            // 非特权进程仅复制 user.* 扩展属性，跳过 security.selinux 等内核命名空间，避免 SELinux 上保存失败。
+            if !name.to_string_lossy().starts_with("user.") {
+                continue;
+            }
+            if let Some(value) = source
+                .get_xattr(&name)
+                .map_err(|e| format!("无法读取文件扩展属性，已停止保存: {e}"))?
+            {
+                if let Err(e) = temp.as_file().set_xattr(&name, &value) {
+                    if !matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOTSUP)) {
+                        return Err(format!("无法保留文件扩展属性，已停止保存: {e}"));
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -1312,18 +1353,23 @@ fn write_text_file(
 }
 
 #[tauri::command]
-fn write_file(
-    state: State<Mutex<AppState>>,
+async fn write_file(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
     path: String,
     content: String,
     expected_content: String,
     utf8_bom: bool,
 ) -> Result<FileContent, String> {
-    let target = {
+    let (_, target) = {
         let guard = state.lock().map_err(|e| e.to_string())?;
-        editable_project_path(&guard, &path)?
+        scoped_workspace_path(&guard, &term_state, &path)?
     };
-    write_text_file(&target, content, expected_content, utf8_bom)
+    tauri::async_runtime::spawn_blocking(move || {
+        write_text_file(&target, content, expected_content, utf8_bom)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1339,37 +1385,83 @@ fn confirm_window_close(state: State<'_, EditorExitGuard>) {
     state.allow_exit.store(true, Ordering::SeqCst);
 }
 
-/// 读取图片文件 → base64 data URL（供 <img> 直接显示）。>16MB 拒绝。
-#[tauri::command]
-fn read_image(path: String) -> Result<String, String> {
-    let p = std::path::Path::new(&path);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "svg" => "image/svg+xml",
-        "avif" => "image/avif",
-        _ => "application/octet-stream",
-    };
-    let bytes = read_binary_file_bounded(p, MAX_IMAGE_FILE_SIZE, "图片过大（>16MB）")?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok(format!("data:{};base64,{}", mime, b64))
+fn read_opened_file_bounded(
+    file: fs::File,
+    limit: u64,
+    too_large: &str,
+) -> Result<Vec<u8>, String> {
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("不是文件".to_string());
+    }
+    if metadata.len() > limit {
+        return Err(too_large.to_string());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len().min(limit) as usize + 1);
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large.to_string());
+    }
+    Ok(bytes)
 }
 
-/// 读取任意文件 → base64（供前端转 Blob 显示，如 PDF）。>32MB 拒绝。
+/// 读取图片文件 → base64 data URL（供 <img> 直接显示）。>16MB 拒绝，仅允许已登记工作区内图片后缀。
 #[tauri::command]
-fn read_binary_base64(path: String) -> Result<String, String> {
-    let p = std::path::Path::new(&path);
-    let bytes = read_binary_file_bounded(p, MAX_PDF_FILE_SIZE, "文件过大（>32MB）")?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+async fn read_image(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+) -> Result<String, String> {
+    let (root, target) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &path)?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let ext = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "bmp" => "image/bmp",
+            "ico" => "image/x-icon",
+            "svg" => "image/svg+xml",
+            "avif" => "image/avif",
+            _ => return Err("不支持的图片格式".into()),
+        };
+        let file = safe_file::open_project_regular_file(&root, &target)?;
+        let bytes = read_opened_file_bounded(file, MAX_IMAGE_FILE_SIZE, "图片过大（>16MB）")?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok(format!("data:{};base64,{}", mime, b64))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 读取工作区内二进制文件 → base64（供前端转 Blob 显示，如 PDF）。>32MB 拒绝。
+#[tauri::command]
+async fn read_binary_base64(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+) -> Result<String, String> {
+    let (root, target) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &path)?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = safe_file::open_project_regular_file(&root, &target)?;
+        let bytes = read_opened_file_bounded(file, MAX_PDF_FILE_SIZE, "文件过大（>32MB）")?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1391,14 +1483,28 @@ fn close_project_video(previews: State<'_, video_preview::VideoPreviews>, token:
     previews.close(&token);
 }
 
-/// 把文件/文件夹移到系统废纸篓（可恢复，不永久删除）。
+/// 把工作区内的文件/子文件夹移到系统废纸篓（禁止误删项目根目录）。
 #[tauri::command]
-fn trash_path(path: String) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if !p.exists() {
-        return Err("路径不存在".to_string());
+async fn trash_path(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+) -> Result<(), String> {
+    let (root, target) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &path)?
+    };
+    if target == root {
+        return Err("不能把项目根目录移到废纸篓".into());
     }
-    trash::delete(p).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        if !target.exists() {
+            return Err("路径不存在".to_string());
+        }
+        trash::delete(&target).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ========== 项目 Git 状态徽标 ==========
@@ -1440,25 +1546,45 @@ impl GitStatus {
     }
 }
 
-/// 扫描单个仓库的 git 状态。用 `status --porcelain=v2 --branch` 一条命令拿全：
-/// 分支 / 上游领先落后 / 各文件状态。非仓库直接返回 is_repo=false。
-fn git_status_one(path: &str) -> GitStatus {
+fn has_git_ancestor(dir: &Path) -> bool {
+    let mut cur = Some(dir);
+    while let Some(p) = cur {
+        if p.join(".git").exists() {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
+/// 扫描单个仓库的 git 状态与改动文件列表。
+/// 用 `--no-optional-locks status --porcelain=v2 --branch` 一次拿全，避免和终端里的 git 写命令争抢 `.git/index.lock`。
+fn git_status_and_files(path: &str) -> (GitStatus, Vec<ChangedFile>, u32) {
     let mut st = GitStatus::empty(path.to_string());
+    let mut files = Vec::new();
+    let mut total_files = 0usize;
     let p = std::path::Path::new(path);
-    if !p.is_dir() || !p.join(".git").exists() {
-        return st;
+    if !p.is_dir() || !has_git_ancestor(p) {
+        return (st, files, 0);
     }
     st.is_repo = true;
-    let out = std::process::Command::new("git")
+    let out = background_command("git")
         .arg("-C")
         .arg(path)
-        .args(["status", "--porcelain=v2", "--branch"])
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+        ])
         .output();
     let out = match out {
         Ok(o) if o.status.success() => o,
         _ => {
             st.error = true;
-            return st;
+            return (st, files, 0);
         }
     };
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1473,14 +1599,66 @@ fn git_status_one(path: &str) -> GitStatus {
                     st.behind = n.parse().unwrap_or(0);
                 }
             }
-        } else if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("u ") {
+        } else if let Some(rest) = line.strip_prefix("1 ") {
             st.changed += 1;
-        } else if line.starts_with("? ") {
+            total_files += 1;
+            if files.len() < 100 {
+                // `1 XY sub mH mI mW hH hI <path>`（第 8 个空格后为完整路径，支持含空格文件名）
+                let mut parts = rest.splitn(8, ' ');
+                let xy = parts.next().unwrap_or("M").replace('.', "");
+                if let Some(rel) = parts.nth(6) {
+                    files.push(ChangedFile {
+                        status: if xy.is_empty() { "M".into() } else { xy },
+                        path: rel.to_string(),
+                    });
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("2 ") {
+            st.changed += 1;
+            total_files += 1;
+            if files.len() < 100 {
+                // `2 XY sub mH mI mW hH hI Xscore <path>\t<origPath>`
+                let mut parts = rest.splitn(9, ' ');
+                let xy = parts.next().unwrap_or("R").replace('.', "");
+                if let Some(paths) = parts.nth(7) {
+                    let rel = paths.split('\t').next().unwrap_or(paths);
+                    files.push(ChangedFile {
+                        status: if xy.is_empty() { "R".into() } else { xy },
+                        path: rel.to_string(),
+                    });
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("u ") {
+            st.changed += 1;
+            total_files += 1;
+            if files.len() < 100 {
+                let mut parts = rest.splitn(10, ' ');
+                let xy = parts.next().unwrap_or("U").replace('.', "");
+                if let Some(rel) = parts.nth(8) {
+                    files.push(ChangedFile {
+                        status: if xy.is_empty() { "U".into() } else { xy },
+                        path: rel.to_string(),
+                    });
+                }
+            }
+        } else if let Some(rel) = line.strip_prefix("? ") {
             st.untracked += 1;
+            total_files += 1;
+            if files.len() < 100 {
+                files.push(ChangedFile {
+                    status: "??".into(),
+                    path: rel.to_string(),
+                });
+            }
         }
     }
     st.dirty = st.changed > 0 || st.untracked > 0;
-    st
+    let more = total_files.saturating_sub(files.len()) as u32;
+    (st, files, more)
+}
+
+fn git_status_one(path: &str) -> GitStatus {
+    git_status_and_files(path).0
 }
 
 /// 取某目录的当前 git 分支（终端标签显示用）。不预判 .git——交给 git 自己向上找仓库，
@@ -1491,7 +1669,7 @@ async fn git_branch(path: String) -> Result<String, String> {
         if path.is_empty() || !std::path::Path::new(&path).is_dir() {
             return String::new();
         }
-        let out = std::process::Command::new("git")
+        let out = background_command("git")
             .arg("-C")
             .arg(&path)
             .args(["--no-optional-locks", "branch", "--show-current"])
@@ -1618,8 +1796,8 @@ async fn project_context(path: String) -> Result<ProjectContext, String> {
         }
         ctx.claude_md = read_claude_md(dir);
 
-        // git 概览复用 git_status_one
-        let st = git_status_one(&path);
+        // git 概览与改动文件一次拿全，省掉重复 fork `git status`
+        let (st, files, files_more) = git_status_and_files(&path);
         ctx.is_repo = st.is_repo;
         ctx.branch = st.branch;
         ctx.ahead = st.ahead;
@@ -1627,13 +1805,21 @@ async fn project_context(path: String) -> Result<ProjectContext, String> {
         ctx.changed = st.changed;
         ctx.untracked = st.untracked;
         ctx.dirty = st.dirty;
+        ctx.files = files;
+        ctx.files_more = files_more;
 
         if ctx.is_repo {
             // 最近提交
-            if let Ok(out) = std::process::Command::new("git")
+            if let Ok(out) = background_command("git")
                 .arg("-C")
                 .arg(&path)
-                .args(["log", "-n", "5", "--pretty=format:%h%x1f%s%x1f%cr"])
+                .args([
+                    "--no-optional-locks",
+                    "log",
+                    "-n",
+                    "5",
+                    "--pretty=format:%h%x1f%s%x1f%cr",
+                ])
                 .output()
             {
                 if out.status.success() {
@@ -1648,28 +1834,6 @@ async fn project_context(path: String) -> Result<ProjectContext, String> {
                                 rel: r.to_string(),
                             });
                         }
-                    }
-                }
-            }
-            // 改动文件
-            if let Ok(out) = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&path)
-                .args(["status", "--porcelain"])
-                .output()
-            {
-                if out.status.success() {
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    let lines: Vec<&str> = text.lines().filter(|l| l.len() > 3).collect();
-                    let total = lines.len();
-                    for l in lines.iter().take(20) {
-                        ctx.files.push(ChangedFile {
-                            status: l[..2].trim().to_string(),
-                            path: l[3..].trim().to_string(),
-                        });
-                    }
-                    if total > 20 {
-                        ctx.files_more = (total - 20) as u32;
                     }
                 }
             }
@@ -1792,28 +1956,17 @@ fn context_window_from_settings(path: &std::path::Path) -> Option<u64> {
         .and_then(|json| context_window_from_settings_json(&json))
 }
 
-/// 读取 Claude Code 当前配置的上下文窗口。进程环境优先；项目本地/共享设置随后；
-fn claude_user_env_value(key: &str) -> Option<String> {
-    let non_empty = |value: String| {
-        let trimmed = value.trim().to_string();
-        (!trimmed.is_empty()).then_some(trimmed)
-    };
-    let config_dir = std::env::var("CLAUDE_CONFIG_DIR")
+fn claude_user_config_dir() -> Option<PathBuf> {
+    std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
-        .and_then(non_empty)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))?;
-    let json = std::fs::read_to_string(config_dir.join("settings.json")).ok()?;
-    let settings: serde_json::Value = serde_json::from_str(&json).ok()?;
-    settings
-        .get("env")?
-        .get(key)?
-        .as_str()
-        .map(str::to_string)
-        .and_then(non_empty)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
 }
 
-/// 最后读取用户设置。只读配置，不注入或覆盖用户已有的 statusLine。
+/// 读取 Claude Code 当前配置的上下文窗口。进程环境优先；项目本地/共享设置随后；
+/// 最后读取用户设置（同时兼容字符串与数字配置）。只读配置，不注入或覆盖用户已有的 statusLine。
 fn configured_context_window(cwd: &str) -> Option<u64> {
     if let Ok(value) = std::env::var(CONTEXT_WINDOW_ENV) {
         if let Some(limit) = parse_context_window_value(&value) {
@@ -1828,12 +1981,8 @@ fn configured_context_window(cwd: &str) -> Option<u64> {
         }
     }
 
-    claude_user_env_value(CONTEXT_WINDOW_ENV).and_then(|value| parse_context_window_value(&value))
-}
-
-/// Claude Code 把项目路径编码成 ~/.claude/projects 下的目录名：`/`、`\` 和 `.` 都替换为 `-`。
-fn encode_claude_project_dir(cwd: &str) -> String {
-    project_memory::encode_claude_project_dir(cwd)
+    claude_user_config_dir()
+        .and_then(|dir| context_window_from_settings(&dir.join("settings.json")))
 }
 
 #[tauri::command]
@@ -1918,6 +2067,7 @@ async fn shared_memory_set_enabled(
                     mounted.warning
                 });
             }
+            shared_memory::set_enabled(&data_dir(), &path, true)?;
         } else {
             // Stopping future injection must remain possible even if a legacy
             // workspace pointer is damaged or its instruction file is read-only.
@@ -1926,7 +2076,6 @@ async fn shared_memory_set_enabled(
                 crate::log_warn!("共享记忆已关闭，但旧项目记忆指引未能完全解除");
             }
         }
-        shared_memory::set_enabled(&data_dir(), &path, enabled)?;
         Ok(())
     })
     .await
@@ -2108,34 +2257,10 @@ fn get_proxy_shell_hook() -> proxy_settings::ProxyShellHook {
     proxy_settings::shell_hook()
 }
 
-/// 找某项目对应的 Claude transcript 目录：先按编码规则猜，猜不中再扫 projects 下
-/// 各目录、读首行的 `cwd` 字段匹配。
+/// 找某项目对应的 Claude transcript 目录：复用 `project_sessions` 已验证的目录匹配逻辑
+/// （兼容非 ASCII 路径编码差异并跳过项目记忆建出的空壳目录）。
 fn find_claude_project_dir(cwd: &str) -> Option<PathBuf> {
-    let projects = dirs::home_dir()?.join(".claude").join("projects");
-    let cand = projects.join(encode_claude_project_dir(cwd));
-    if cand.is_dir() {
-        return Some(cand);
-    }
-    for entry in fs::read_dir(&projects).ok()?.flatten() {
-        let p = entry.path();
-        if !p.is_dir() {
-            continue;
-        }
-        // 读该目录任一 jsonl 的首行，比对 cwd 字段（只读首行，别把整份 transcript 读进内存）
-        if let Some(j) = newest_jsonl(&p) {
-            if let Some(Ok(line)) = fs::File::open(&j)
-                .ok()
-                .and_then(|f| std::io::BufRead::lines(std::io::BufReader::new(f)).next())
-            {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if v.get("cwd").and_then(|x| x.as_str()) == Some(cwd) {
-                        return Some(p);
-                    }
-                }
-            }
-        }
-    }
-    None
+    project_sessions::find_claude_project_dir_for_cwd(cwd)
 }
 
 fn newest_jsonl(dir: &std::path::Path) -> Option<PathBuf> {
@@ -2283,12 +2408,7 @@ async fn context_usage(
         .ok()
         .and_then(|m| m.get(&id).copied());
     let scrollback = if cached_limit.is_none() {
-        state
-            .hub
-            .scrollback
-            .lock()
-            .ok()
-            .and_then(|sb| sb.get(&id).cloned())
+        state.hub.scrollback_snapshot(&id)
     } else {
         None
     };
@@ -2365,7 +2485,11 @@ async fn context_usage(
         let found = read_file_tail(&jsonl, 512 * 1024)
             .as_deref()
             .and_then(scan)
-            .or_else(|| fs::read_to_string(&jsonl).ok().and_then(|c| scan(&c)));
+            .or_else(|| {
+                read_file_tail(&jsonl, 4 * 1024 * 1024)
+                    .as_deref()
+                    .and_then(scan)
+            });
         if let Some((tokens, model)) = found {
             // 显式配置（环境变量 / `/context` 里的分母）最权威；没有就按模型推断，
             // 再不行才用兜底常量。无论哪一档，观测到的 token 超过它都说明这个值
@@ -2585,9 +2709,9 @@ impl Drop for TerminalIdReservation {
 // Tauri IPC 直接按终端创建参数解包，保留具名参数可避免前端协议变更。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-fn terminal_create(
+async fn terminal_create(
     app: AppHandle,
-    state: State<TerminalState>,
+    state: State<'_, TerminalState>,
     id: String,
     cwd: String,
     cols: u16,
@@ -2596,201 +2720,210 @@ fn terminal_create(
     tool: Option<String>,
     initial_prompt: Option<String>,
 ) -> Result<(), String> {
-    // 不允许无效项目路径静默回退到应用默认目录，否则 `codex resume --last`
-    // 可能按错误 cwd 接入另一个项目的最近会话。
-    validate_terminal_cwd(&cwd)?;
-    let id_reservation = TerminalIdReservation::reserve(state.used_ids.clone(), &id)?;
-    let pty_system = native_pty_system();
-    let pair = pty_system
-        .openpty(PtySize {
-            rows: rows.max(1),
-            cols: cols.max(1),
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| e.to_string())?;
+    let hub = state.hub.clone();
+    let activity = state.activity.clone();
+    let ctx_window = state.ctx_window.clone();
+    let used_ids = state.used_ids.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 不允许无效项目路径静默回退到应用默认目录，否则 `codex resume --last`
+        // 可能按错误 cwd 接入另一个项目的最近会话。
+        validate_terminal_cwd(&cwd)?;
+        let id_reservation = TerminalIdReservation::reserve(used_ids, &id)?;
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: rows.max(1),
+                cols: cols.max(1),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| e.to_string())?;
 
-    // 选 shell：Unix 用用户默认 shell 的登录交互模式（加载 PATH/别名）；Windows 用 PowerShell
-    let mut cmd = if let Some(prompt) = initial_prompt.as_deref() {
-        terminal_launch::initial_cli_command(tool.as_deref().unwrap_or(""), prompt, &cwd)?
-    } else {
-        #[cfg(not(target_os = "windows"))]
-        {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-            let mut command = CommandBuilder::new(&shell);
-            command.arg("-l");
-            command
-        }
-        #[cfg(target_os = "windows")]
-        {
-            CommandBuilder::new("powershell.exe")
-        }
-    };
-
-    if !cwd.is_empty() {
-        cmd.cwd(&cwd);
-    }
-    cmd.env("TERM", "xterm-256color");
-    let proxy = proxy_settings::apply_to_command(&mut cmd);
-
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
-        crate::log_error!(
-            "终端 spawn 失败（id={id} tool={}）：{e}",
-            tool.as_deref().unwrap_or("")
-        );
-        e.to_string()
-    })?;
-    // slave 句柄在 spawn 后即可释放，否则子进程退出时读端不会收到 EOF
-    drop(pair.slave);
-    crate::log_info!(
-        "终端已创建：id={id} tool={} cwd={} proxy={}",
-        tool.as_deref().unwrap_or(""),
-        if cwd.is_empty() {
-            "(默认)"
+        // 选 shell：Unix 用用户默认 shell 的登录交互模式（加载 PATH/别名）；Windows 用 PowerShell
+        let mut cmd = if let Some(prompt) = initial_prompt.as_deref() {
+            terminal_launch::initial_cli_command(tool.as_deref().unwrap_or(""), prompt, &cwd)?
         } else {
-            cwd.as_str()
-        },
-        if proxy.enabled && !proxy.url.is_empty() {
-            proxy_settings::redact_proxy_url(&proxy.url)
-        } else {
-            "off".into()
-        }
-    );
+            #[cfg(not(target_os = "windows"))]
+            {
+                let shell = std::env::var("SHELL")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "/bin/bash".to_string());
+                let mut command = CommandBuilder::new(&shell);
+                command.arg("-l");
+                command
+            }
+            #[cfg(target_os = "windows")]
+            {
+                CommandBuilder::new("powershell.exe")
+            }
+        };
 
-    let mut reader = match pair.master.try_clone_reader() {
-        Ok(reader) => reader,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(e.to_string());
+        if !cwd.is_empty() {
+            cmd.cwd(&cwd);
         }
-    };
-    let writer = match pair.master.take_writer() {
-        Ok(writer) => writer,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(e.to_string());
-        }
-    };
-    let pty_session = PtySession {
-        master: pair.master,
-        writer: Arc::new(Mutex::new(writer)),
-        child,
-    };
+        cmd.env("TERM", "xterm-256color");
+        let proxy = proxy_settings::apply_to_command(&mut cmd);
 
-    // 后台线程持续读 PTY 输出：base64 后同时推给桌面窗口（Tauri 事件）和手机端（WS 广播 + 滚动缓存）
-    let sess_name = name.unwrap_or_else(|| id.clone());
-    let sess_tool = tool.unwrap_or_default();
-
-    // 先登记会话元信息 + PtySession，再起 reader 线程——否则 shell 秒退时 reader 可能
-    // 在下面登记之前就读到 EOF、触发 cleanup_session 扑空，之后登记的这两张表就再没人清理
-    // （泄漏 master FD + 手机端幽灵会话）。writer 包一层 Arc<Mutex<>>，让 terminal_write
-    // 能在锁外做可能阻塞的写、不攥着全局 sessions 锁。
-    {
-        let mut activity = state.activity.lock().map_err(|e| e.to_string())?;
-        let mut metas = state.hub.metas.lock().map_err(|e| e.to_string())?;
-        let mut sessions = state.hub.sessions.lock().map_err(|e| e.to_string())?;
-        let now = Instant::now();
-        activity.insert(
-            id.clone(),
-            Activity {
-                last_output: now,
-                burst_start: now,
-                burst_bytes: 0,
-                busy: false,
-                notified: false,
-                name: sess_name.clone(),
-                tool: sess_tool.clone(),
+        let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
+            crate::log_error!(
+                "终端 spawn 失败（id={id} tool={}）：{e}",
+                tool.as_deref().unwrap_or("")
+            );
+            e.to_string()
+        })?;
+        // slave 句柄在 spawn 后即可释放，否则子进程退出时读端不会收到 EOF
+        drop(pair.slave);
+        crate::log_info!(
+            "终端已创建：id={id} tool={} cwd={} proxy={}",
+            tool.as_deref().unwrap_or(""),
+            if cwd.is_empty() {
+                "(默认)"
+            } else {
+                cwd.as_str()
             },
+            if proxy.enabled && !proxy.url.is_empty() {
+                proxy_settings::redact_proxy_url(&proxy.url)
+            } else {
+                "off".into()
+            }
         );
-        metas.insert(
-            id.clone(),
-            SessionMeta {
-                id: id.clone(),
-                name: sess_name.clone(),
-                tool: sess_tool.clone(),
-            },
-        );
-        sessions.insert(id.clone(), pty_session);
-    }
-    id_reservation.commit();
 
-    let app_evt = app.clone();
-    let sid = id.clone();
-    let hub_evt = state.hub.clone();
-    let act_evt = state.activity.clone();
-    let ctxwin_evt = state.ctx_window.clone();
-    let exit_tool = sess_tool;
-    std::thread::spawn(move || {
-        let started_at = Instant::now();
-        let mut read_error = None;
-        let mut buf = [0u8; 8192];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let chunk = &buf[..n];
-                    // 同一块只 base64 一次，桌面事件与手机端广播共用（手机没连也只编这一次）
-                    let data = base64::engine::general_purpose::STANDARD.encode(chunk);
-                    let _ = app_evt.emit(
-                        "terminal-output",
-                        TerminalOutput {
-                            id: sid.clone(),
-                            data: data.clone(),
-                        },
-                    );
-                    hub_evt.publish(&sid, chunk, data);
-                    // 记录输出活动：新一段活跃则重置起点；持续输出则累加
-                    if let Ok(mut map) = act_evt.lock() {
-                        if let Some(a) = map.get_mut(&sid) {
-                            let now = Instant::now();
-                            if !a.busy {
-                                a.burst_start = now;
-                                a.burst_bytes = 0;
+        let mut reader = match pair.master.try_clone_reader() {
+            Ok(reader) => reader,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        };
+        let writer = match pair.master.take_writer() {
+            Ok(writer) => writer,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        };
+        let pty_session = PtySession {
+            master: pair.master,
+            writer: Arc::new(Mutex::new(writer)),
+            child,
+        };
+
+        // 后台线程持续读 PTY 输出：base64 后同时推给桌面窗口（Tauri 事件）和手机端（WS 广播 + 滚动缓存）
+        let sess_name = name.unwrap_or_else(|| id.clone());
+        let sess_tool = tool.unwrap_or_default();
+
+        {
+            let mut activity_map = activity.lock().map_err(|e| e.to_string())?;
+            let mut metas = hub.metas.lock().map_err(|e| e.to_string())?;
+            let mut sessions = hub.sessions.lock().map_err(|e| e.to_string())?;
+            let now = Instant::now();
+            activity_map.insert(
+                id.clone(),
+                Activity {
+                    last_output: now,
+                    burst_start: now,
+                    burst_bytes: 0,
+                    busy: false,
+                    notified: false,
+                    name: sess_name.clone(),
+                    tool: sess_tool.clone(),
+                },
+            );
+            metas.insert(
+                id.clone(),
+                SessionMeta {
+                    id: id.clone(),
+                    name: sess_name.clone(),
+                    tool: sess_tool.clone(),
+                    cwd: cwd.clone(),
+                },
+            );
+            sessions.insert(id.clone(), pty_session);
+        }
+        id_reservation.commit();
+
+        let app_evt = app.clone();
+        let sid = id.clone();
+        let hub_evt = hub;
+        let act_evt = activity;
+        let ctxwin_evt = ctx_window;
+        let exit_tool = sess_tool;
+        std::thread::spawn(move || {
+            let started_at = Instant::now();
+            let mut read_error = None;
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let chunk = &buf[..n];
+                        // 同一块只 base64 一次，桌面事件与手机端广播共用（手机没连也只编这一次）
+                        let data = base64::engine::general_purpose::STANDARD.encode(chunk);
+                        let _ = app_evt.emit(
+                            "terminal-output",
+                            TerminalOutput {
+                                id: sid.clone(),
+                                data: data.clone(),
+                            },
+                        );
+                        hub_evt.publish(&sid, chunk, data);
+                        // 记录输出活动：新一段活跃则重置起点；持续输出则累加
+                        if let Ok(mut map) = act_evt.lock() {
+                            if let Some(a) = map.get_mut(&sid) {
+                                let now = Instant::now();
+                                if !a.busy {
+                                    a.burst_start = now;
+                                    a.burst_bytes = 0;
+                                }
+                                a.busy = true;
+                                a.notified = false;
+                                a.last_output = now;
+                                a.burst_bytes += n;
                             }
-                            a.busy = true;
-                            a.notified = false;
-                            a.last_output = now;
-                            a.burst_bytes += n;
                         }
                     }
-                }
-                Err(error) => {
-                    read_error = Some(error.to_string());
-                    break;
+                    Err(error) => {
+                        read_error = Some(error.to_string());
+                        break;
+                    }
                 }
             }
-        }
-        // 主动 close 会先从 sessions 移除；仍存在说明是子进程自己退出或读取异常。
-        let unexpected_exit = hub_evt
-            .sessions
-            .lock()
-            .map(|map| map.contains_key(&sid))
-            .unwrap_or(false);
-        let elapsed_ms = started_at.elapsed().as_millis();
-        if let Some(err) = read_error {
-            if unexpected_exit {
+            // 主动 close 会先从 sessions 移除；仍存在说明是子进程自己退出或读取异常。
+            let unexpected_exit = hub_evt
+                .sessions
+                .lock()
+                .map(|map| map.contains_key(&sid))
+                .unwrap_or(false);
+            let elapsed_ms = started_at.elapsed().as_millis();
+            if let Some(err) = read_error {
+                if unexpected_exit {
+                    crate::log_warn!(
+                        "终端读取异常退出：id={sid} tool={exit_tool} elapsed={elapsed_ms}ms error={err}"
+                    );
+                }
+            } else if unexpected_exit && elapsed_ms < 10_000 {
                 crate::log_warn!(
-                    "终端读取异常退出：id={sid} tool={exit_tool} elapsed={elapsed_ms}ms error={err}"
+                    "终端会话较快退出：id={sid} tool={exit_tool} elapsed={elapsed_ms}ms（EOF）"
                 );
             }
-        } else if unexpected_exit && elapsed_ms < 10_000 {
-            crate::log_warn!(
-                "终端会话较快退出：id={sid} tool={exit_tool} elapsed={elapsed_ms}ms（EOF）"
-            );
-        }
-        let _ = app_evt.emit("terminal-exit", &sid);
-        hub_evt.mark_exit(&sid);
-        if let Ok(mut map) = act_evt.lock() {
-            map.remove(&sid);
-        }
-        if let Ok(mut map) = ctxwin_evt.lock() {
-            map.remove(&sid);
-        }
-    });
+            let _ = app_evt.emit("terminal-exit", &sid);
+            hub_evt.mark_exit(&sid);
+            if let Ok(mut map) = act_evt.lock() {
+                map.remove(&sid);
+            }
+            if let Ok(mut map) = ctxwin_evt.lock() {
+                map.remove(&sid);
+            }
+        });
 
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 把前端的键入（已是 UTF-8 文本）写进对应会话的 PTY。
@@ -2840,18 +2973,25 @@ fn terminal_resize(
     Ok(())
 }
 
-/// 关闭并清理一个会话（杀掉子进程）。
+/// 关闭并清理一个会话（杀掉子进程）。放到 blocking 池避免 child.wait() 阻塞主 UI 线程。
 #[tauri::command]
-fn terminal_close(state: State<TerminalState>, id: String) -> Result<(), String> {
-    // 三个表（sessions/metas/scrollback）统一在 cleanup_session 里清，
-    // 与 reader 线程 EOF 路径（mark_exit）共用同一处逻辑，避免漏删某个表泄漏。
-    drop(state.hub.cleanup_session(&id));
-    if let Ok(mut map) = state.activity.lock() {
-        map.remove(&id);
-    }
-    if let Ok(mut map) = state.ctx_window.lock() {
-        map.remove(&id);
-    }
+async fn terminal_close(state: State<'_, TerminalState>, id: String) -> Result<(), String> {
+    let hub = state.hub.clone();
+    let activity = state.activity.clone();
+    let ctx_window = state.ctx_window.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 三个表（sessions/metas/scrollback）统一在 cleanup_session 里清，
+        // 与 reader 线程 EOF 路径（mark_exit）共用同一处逻辑，避免漏删某个表泄漏。
+        drop(hub.cleanup_session(&id));
+        if let Ok(mut map) = activity.lock() {
+            map.remove(&id);
+        }
+        if let Ok(mut map) = ctx_window.lock() {
+            map.remove(&id);
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -2909,25 +3049,26 @@ fn random_pin() -> String {
     )
 }
 
-/// 按需启动手机端服务：用户首次打开「手机远程」面板时才生成随机 PIN 并监听端口。
-/// 不打开就永不对外暴露；幂等（compare_exchange 保证只起一次）。
-fn ensure_remote_started(hub: &remote::RemoteHub) {
+/// 按需启动手机端服务：用户首次打开「手机远程」面板时才生成随机 PIN 并绑定端口。
+/// 绑定失败会返回错误并复位状态，避免界面展示无效二维码。
+async fn ensure_remote_started(hub: &remote::RemoteHub) -> Result<(), String> {
     if hub.start_if_needed() {
         let pin = random_pin();
         if let Ok(mut t) = hub.token.lock() {
             *t = pin;
         }
+        remote::start_server(hub.clone()).await?;
         // 记端口（对外暴露事件值得留痕）；PIN 属敏感信息，绝不入日志
         crate::log_info!("手机远程服务已启动，监听端口 {}（PIN 不记录）", hub.port);
-        remote::spawn_server(hub.clone());
     }
+    Ok(())
 }
 
 /// 返回手机端连接信息（局域网地址 + PIN），桌面 UI 展示。
 /// 枚举所有网卡，局域网地址排前面；多网卡（有线/WiFi）全部列出供选择。
 #[tauri::command]
-fn terminal_remote_info(state: State<TerminalState>) -> RemoteInfo {
-    ensure_remote_started(&state.hub);
+async fn terminal_remote_info(state: State<'_, TerminalState>) -> Result<RemoteInfo, String> {
+    ensure_remote_started(&state.hub).await?;
     let port = state.hub.port;
     let pin = state
         .hub
@@ -2936,36 +3077,40 @@ fn terminal_remote_info(state: State<TerminalState>) -> RemoteInfo {
         .map(|t| t.clone())
         .unwrap_or_default();
 
-    let mut addrs: Vec<RemoteAddr> = Vec::new();
-    if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
-        for (_name, ip) in ifaces {
-            if let std::net::IpAddr::V4(v4) = ip {
-                if let Some(kind) = classify_ipv4(v4) {
-                    let s = v4.to_string();
-                    if addrs.iter().any(|a| a.ip == s) {
-                        continue; // 去重
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut addrs: Vec<RemoteAddr> = Vec::new();
+        if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
+            for (_name, ip) in ifaces {
+                if let std::net::IpAddr::V4(v4) = ip {
+                    if let Some(kind) = classify_ipv4(v4) {
+                        let s = v4.to_string();
+                        if addrs.iter().any(|a| a.ip == s) {
+                            continue; // 去重
+                        }
+                        let url = format!("http://{s}:{port}");
+                        // 二维码编码 url?k=PIN，手机扫码打开即自动登录
+                        let qr = make_qr_svg(&format!("{url}/?k={pin}"));
+                        addrs.push(RemoteAddr {
+                            kind: kind.to_string(),
+                            url,
+                            ip: s,
+                            qr,
+                        });
                     }
-                    let url = format!("http://{s}:{port}");
-                    // 二维码编码 url?k=PIN，手机扫码打开即自动登录
-                    let qr = make_qr_svg(&format!("{url}/?k={pin}"));
-                    addrs.push(RemoteAddr {
-                        kind: kind.to_string(),
-                        url,
-                        ip: s,
-                        qr,
-                    });
                 }
             }
         }
-    }
-    // 局域网优先，其次 Tailscale
-    addrs.sort_by_key(|a| match a.kind.as_str() {
-        "局域网" => 0,
-        "Tailscale" => 1,
-        _ => 2,
-    });
+        // 局域网优先，其次 Tailscale
+        addrs.sort_by_key(|a| match a.kind.as_str() {
+            "局域网" => 0,
+            "Tailscale" => 1,
+            _ => 2,
+        });
 
-    RemoteInfo { addrs, port, pin }
+        RemoteInfo { addrs, port, pin }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// 关闭「手机远程」面板时调用：真正停掉服务（清空 PIN、踢掉所有已连接的手机、
@@ -2988,7 +3133,7 @@ async fn list_installed_clis(names: Vec<String>) -> Vec<String> {
 #[tauri::command]
 async fn has_bash() -> bool {
     tauri::async_runtime::spawn_blocking(|| {
-        std::process::Command::new("bash")
+        background_command("bash")
             .arg("--version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -3012,8 +3157,7 @@ fn open_url(url: String) -> Result<(), String> {
     opener::open(trimmed).map_err(|e| e.to_string())
 }
 
-/// 打开日志文件（排查问题用）。文件不存在则先建空文件再打开。
-#[tauri::command]
+/// 打开日志文件（供托盘菜单排查问题用）。文件不存在则先建空文件再打开。
 fn open_log() -> Result<(), String> {
     let path = applog::log_path();
     if !path.exists() {
@@ -3135,7 +3279,6 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(companion_navigation_policy())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(state)
         .manage(term_state)
@@ -3200,7 +3343,6 @@ pub fn run() {
             rename_group,
             open_folder,
             open_folder_dialog,
-            open_terminal,
             scan_directory,
             open_pick_directory,
             list_dir,
@@ -3253,18 +3395,23 @@ pub fn run() {
             list_installed_clis,
             has_bash,
             open_url,
-            open_log,
             app_log
         ])
         .build(context)
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
                 if !app_exit_is_confirmed(app) {
                     api.prevent_exit();
                     request_app_quit_confirmation(app);
                 }
             }
+            tauri::RunEvent::Exit => {
+                let term_state = app.state::<TerminalState>();
+                term_state.hub.stop();
+                term_state.hub.close_all_sessions();
+            }
+            _ => {}
         });
 }
 
@@ -3847,5 +3994,157 @@ mod tests {
             "PTY 输出应包含 echo 的内容，实际收到: {:?}",
             s
         );
+    }
+
+    #[test]
+    fn is_safe_theme_image_name_rejects_traversal_and_drive_prefixes() {
+        assert!(is_safe_theme_image_name("bg-123.png"));
+        assert!(is_safe_theme_image_name("custom.webp"));
+        assert!(!is_safe_theme_image_name(""));
+        assert!(!is_safe_theme_image_name("."));
+        assert!(!is_safe_theme_image_name(".."));
+        assert!(!is_safe_theme_image_name("../secret.png"));
+        assert!(!is_safe_theme_image_name("sub/bg.png"));
+        assert!(!is_safe_theme_image_name("sub\\bg.png"));
+        assert!(!is_safe_theme_image_name("D:bg.png"));
+        assert!(!is_safe_theme_image_name("C:\\Windows\\bg.png"));
+    }
+
+    #[test]
+    fn list_dir_entries_skips_symlinks_and_sorts_dirs_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("outside.txt");
+        fs::write(&outside_file, "secret").unwrap();
+        fs::create_dir(dir.path().join("z-dir")).unwrap();
+        fs::create_dir(dir.path().join("A-dir")).unwrap();
+        fs::write(dir.path().join("b.txt"), "b").unwrap();
+        fs::write(dir.path().join("A.txt"), "a").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_file, dir.path().join("link.txt")).unwrap();
+
+        let entries = list_dir_entries(dir.path()).unwrap();
+        let names: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("A-dir", true),
+                ("z-dir", true),
+                ("A.txt", false),
+                ("b.txt", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn scoped_workspace_path_checks_saved_projects_and_rejects_home_or_outside() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let term_dir = tempfile::tempdir().unwrap();
+        let project_file = project_dir.path().join("README.md");
+        let outside_file = outside_dir.path().join("secret.txt");
+        let term_file = term_dir.path().join("notes.md");
+        fs::write(&project_file, "ok").unwrap();
+        fs::write(&outside_file, "no").unwrap();
+        fs::write(&term_file, "term").unwrap();
+
+        let app_state = AppState {
+            projects: vec![Project {
+                id: "p1".into(),
+                name: "P1".into(),
+                local_path: project_dir.path().to_string_lossy().into_owned(),
+                remote_url: String::new(),
+                description: String::new(),
+                machine: "local".into(),
+                server_id: String::new(),
+                group: String::new(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
+            snippets: Vec::new(),
+            data_path: project_dir.path().join("projects.json"),
+            snippet_path: project_dir.path().join("snippets.json"),
+        };
+        let term_state = TerminalState::default();
+        if let Ok(mut metas) = term_state.hub.metas.lock() {
+            metas.insert(
+                "t1".into(),
+                remote::SessionMeta {
+                    id: "t1".into(),
+                    name: "T1".into(),
+                    tool: "shell".into(),
+                    cwd: term_dir.path().to_string_lossy().into_owned(),
+                },
+            );
+            if let Some(home) = dirs::home_dir() {
+                metas.insert(
+                    "t-home".into(),
+                    remote::SessionMeta {
+                        id: "t-home".into(),
+                        name: "Home".into(),
+                        tool: "shell".into(),
+                        cwd: home.to_string_lossy().into_owned(),
+                    },
+                );
+            }
+        }
+
+        assert!(
+            scoped_workspace_path(&app_state, &term_state, project_file.to_str().unwrap()).is_ok()
+        );
+        assert!(
+            scoped_workspace_path(&app_state, &term_state, term_file.to_str().unwrap()).is_ok()
+        );
+        assert!(
+            scoped_workspace_path(&app_state, &term_state, outside_file.to_str().unwrap()).is_err()
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert!(
+                scoped_workspace_path(&app_state, &term_state, home.to_str().unwrap()).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn git_status_and_files_parses_porcelain_v2_and_monorepo_subdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_git = |args: &[&str]| {
+            let status = background_command("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {:?} failed", args);
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        let sub = dir.path().join("packages").join("web");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("hello world.txt"), "v1\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        // 修改含空格文件 + 新增未跟踪文件，测试子目录（monorepo）与 porcelain v2 解析
+        fs::write(sub.join("hello world.txt"), "v2\n").unwrap();
+        fs::write(sub.join("new file.txt"), "new\n").unwrap();
+
+        let (st, files, more) = git_status_and_files(sub.to_str().unwrap());
+        assert!(st.is_repo);
+        assert_eq!(st.branch, "main");
+        assert!(st.dirty);
+        assert_eq!(st.changed, 1);
+        assert_eq!(st.untracked, 1);
+        assert_eq!(more, 0);
+        assert!(files
+            .iter()
+            .any(|f| f.status == "M" && f.path.ends_with("hello world.txt")));
+        assert!(files
+            .iter()
+            .any(|f| f.status == "??" && f.path.ends_with("new file.txt")));
     }
 }

@@ -162,8 +162,38 @@ fn validate_resolved_cli_path(path: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
+fn windows_background_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(windows)]
+fn select_windows_cli_path(stdout: &str) -> Option<PathBuf> {
+    let candidates = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .collect::<Vec<_>>();
+    // 优先原生 .exe，避免 npm 生成的无后缀 sh shim 排在前面导致原生启动失败。
+    candidates
+        .iter()
+        .find(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        })
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
+}
+
+#[cfg(windows)]
 fn windows_resolve_cli_bin(name: &str) -> Result<PathBuf, String> {
-    let output = Command::new("where")
+    let output = windows_background_command("where")
         .arg(name)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -173,13 +203,33 @@ fn windows_resolve_cli_bin(name: &str) -> Result<PathBuf, String> {
         return Err("未找到可执行 CLI".to_string());
     }
     let stdout = String::from_utf8(output.stdout).map_err(|_| "CLI 路径无效".to_string())?;
-    stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        .find(|path| path.is_absolute())
-        .ok_or_else(|| "CLI 路径无效".to_string())
+    select_windows_cli_path(&stdout).ok_or_else(|| "CLI 路径无效".to_string())
+}
+
+#[cfg(not(windows))]
+fn posix_login_shell(raw_shell: Option<&str>) -> String {
+    let fallback = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/bash"
+    };
+    let Some(trimmed) = raw_shell.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_string();
+    };
+    let base = Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // fish / csh / tcsh / nu / elvish 不支持 POSIX `$?` / `if ...; then ...; fi` 语法。
+    if matches!(
+        base.as_str(),
+        "fish" | "csh" | "tcsh" | "nu" | "elvish" | "xonsh"
+    ) {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 #[cfg(not(windows))]
@@ -194,7 +244,7 @@ fn unix_resolve_cli_bin(name: &str) -> Result<PathBuf, String> {
 
     // Login shell is only a fallback for tools supplied by nvm/Homebrew etc.
     // that were not present in the process environment at application start.
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = posix_login_shell(std::env::var("SHELL").ok().as_deref());
     let script = "printf '%s\\n' '__ROSTER_CLI_PATH_BEGIN__'; \
                   command -v \"$1\" 2>/dev/null; \
                   roster_cli_status=$?; \
@@ -295,8 +345,14 @@ fn unix_output_with_timeout(command: &mut Command, timeout: Duration) -> Result<
 
 #[cfg(not(windows))]
 fn signal_resolver_group(process_id: u32, signal: libc::c_int) {
+    let Ok(process_group_id) = i32::try_from(process_id) else {
+        return;
+    };
+    if process_group_id <= 1 {
+        return;
+    }
     // The child was explicitly made a new process-group leader above.
-    unsafe { libc::kill(-(process_id as i32), signal) };
+    unsafe { libc::kill(-process_group_id, signal) };
 }
 
 #[cfg(not(windows))]
@@ -336,11 +392,14 @@ fn terminate_resolver_group(child: &mut std::process::Child) {
     signal_resolver_group(process_id, libc::SIGTERM);
     let deadline = Instant::now() + CLI_RESOLVE_KILL_GRACE;
     while Instant::now() < deadline {
+        // 先回收已退出的 leader，避免僵尸态让 kill(-pgid, 0) 一直返回 0 拖满 100ms。
+        let _ = child.try_wait();
         if !resolver_group_exists(process_id) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    let _ = child.try_wait();
     if resolver_group_exists(process_id) {
         signal_resolver_group(process_id, libc::SIGKILL);
     }
@@ -348,7 +407,7 @@ fn terminate_resolver_group(child: &mut std::process::Child) {
 
 #[cfg(windows)]
 fn windows_cli_on_path(name: &str) -> bool {
-    Command::new("where")
+    windows_background_command("where")
         .arg(name)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -383,7 +442,7 @@ fn unix_list_installed_clis(allowed: &[String]) -> Vec<String> {
         ));
     }
     script.push_str(" printf '%s\\n' '__CLI_END__'");
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = posix_login_shell(std::env::var("SHELL").ok().as_deref());
     let mut command = Command::new(shell);
     command
         .args(["-ilc", &script])
@@ -603,5 +662,22 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, b"done");
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn posix_login_shell_falls_back_from_non_posix_shells() {
+        let fallback = if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        };
+        assert_eq!(posix_login_shell(None), fallback);
+        assert_eq!(posix_login_shell(Some("")), fallback);
+        assert_eq!(posix_login_shell(Some("/opt/homebrew/bin/fish")), fallback);
+        assert_eq!(posix_login_shell(Some("/bin/tcsh")), fallback);
+        assert_eq!(posix_login_shell(Some("/usr/local/bin/nu")), fallback);
+        assert_eq!(posix_login_shell(Some("/bin/zsh")), "/bin/zsh");
+        assert_eq!(posix_login_shell(Some("/usr/bin/bash")), "/usr/bin/bash");
     }
 }

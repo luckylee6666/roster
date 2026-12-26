@@ -290,8 +290,37 @@ function developerTerminalVisible() {
   return Boolean(termEl?.dock?.classList?.contains('active')) && centerView === 'terminal';
 }
 
+function canSwitchToProjectsView() {
+  if (fileEditorSaving) {
+    msg('文件正在保存，请稍候', 'info');
+    return false;
+  }
+  if (isFileEditorDirty()) {
+    showConfirm({
+      title: '放弃未保存修改？',
+      message: `对 ${previewTextState.name} 的修改尚未保存，切换到项目总览会丢失这些修改。`,
+      confirmText: '放弃并切换',
+      danger: true,
+      onConfirm: () => {
+        closePreview(true);
+        setCenterView('projects');
+      },
+    });
+    return false;
+  }
+  return true;
+}
+
+function closeCenterMenus() {
+  closeProjectCliPicker();
+  closeTermTabCtxMenu();
+  closeTreeCtx();
+  closeCliLaunchMenu();
+}
+
 function setCenterView(view) {
   const next = view === 'terminal' && sessions.size > 0 ? 'terminal' : 'projects';
+  if (next === 'projects' && centerView === 'terminal' && !canSwitchToProjectsView()) return false;
   centerView = next;
   if (termEl?.dock) termEl.dock.dataset.centerView = next;
   if (termEl?.projectsTab) {
@@ -299,22 +328,25 @@ function setCenterView(view) {
     termEl.projectsTab.setAttribute('aria-pressed', String(next === 'projects'));
   }
   if (el.projectsHub) el.projectsHub.hidden = next !== 'projects';
-  closeProjectCliPicker();
-  closeTermTabCtxMenu();
+  closeCenterMenus();
   if (next === 'projects') {
+    syncVisibleSessionWebgl();
+    if (termEl?.preview?.classList.contains('active')) closePreview(true);
     projectVideoPreview.pause();
+    void workspaceController?.setFloatingUiOpen('projects-hub', true);
     renderProjectsHub();
     renderWorkspaceProjectTree();
-    syncVisibleSessionWebgl();
   } else {
-    renderWorkspaceProjectTree();
     syncVisibleSessionWebgl({ forceClearAtlas: true });
+    void workspaceController?.setFloatingUiOpen('projects-hub', false);
+    renderWorkspaceProjectTree();
     requestAnimationFrame(() => {
       applySessionRailHeight();
       scheduleFitVisibleSessions(true);
       if (activeSession) sessions.get(activeSession)?.term.focus();
     });
   }
+  return true;
 }
 
 async function init() {
@@ -357,7 +389,6 @@ async function bindNativeEscListener() {
   const listen = window.__TAURI__?.event?.listen;
   if (typeof listen !== 'function') return;
   await listen('native-esc', () => {
-    if (!developerTerminalVisible()) return;
     cleanupTreeDrag();
     const renameInput = document.querySelector('.group-rename-input');
     if (renameInput) {
@@ -368,6 +399,7 @@ async function bindNativeEscListener() {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       return;
     }
+    if (!developerTerminalVisible()) return;
     const session = activeSession ? sessions.get(activeSession) : null;
     if (!shouldWriteNativeEscapeToPty({
       dockActive: termEl.dock.classList.contains('active'),
@@ -1116,6 +1148,7 @@ function closeCliLaunchMenu() {
   document.removeEventListener('mousedown', onCliLaunchMenuOutside, true);
   document.removeEventListener('keydown', onCliLaunchMenuKey, true);
   window.removeEventListener('blur', closeCliLaunchMenu);
+  void workspaceController?.setFloatingUiOpen('cli-launch-menu', false);
 }
 
 function onCliLaunchMenuOutside(event) {
@@ -1137,6 +1170,7 @@ function openCliLaunchMenu(project, toolId, x, y, { forceNew = false } = {}) {
   const tool = CLI_TOOLS.find(item => item.id === normalizeCliToolName(toolId)) || { id: toolId, label: toolId };
   const variants = cliLaunchVariants(tool.id);
   if (!variants.length) return;
+  void workspaceController?.setFloatingUiOpen('cli-launch-menu', true);
   const items = [{ label: `以默认方式打开 ${tool.label}`, args: '', danger: false }].concat(variants);
   const menu = document.createElement('div');
   menu.className = 'cli-launch-menu';
@@ -1466,9 +1500,24 @@ function refreshExpandedHistoryCards() {
   refreshSessionRailView();
 }
 
-function applyProjectKitLayout(sessionIds) {
+function applyProjectKitLayout(sessionIds, force = false) {
   const ids = sessionIds.filter(id => sessions.has(id));
   if (!ids.length) return;
+  if (!force && fileEditorSaving) {
+    msg('文件正在保存，请稍候', 'info');
+    return;
+  }
+  if (!force && isFileEditorDirty()) {
+    showConfirm({
+      title: '放弃未保存修改？',
+      message: `对 ${previewTextState.name} 的修改尚未保存，切换分屏布局会丢失这些修改。`,
+      confirmText: '放弃并切换',
+      danger: true,
+      onConfirm: () => applyProjectKitLayout(ids, true),
+    });
+    return;
+  }
+  if (termEl.preview.classList.contains('active')) closePreview(true);
   const layout = ids.length >= 4 ? 'grid' : PROJECT_KIT_LAYOUT;
   terminalPaneLayout = layout;
   terminalPaneAssignments = reconcileTerminalPanes({
@@ -2627,20 +2676,28 @@ function bind() {
   });
   document.onkeydown = e => {
     if (e.key !== 'Escape') return;
-    closeModal();
-    closeDel();
-    closeThemeMenu();
-    closeSnippetMenu();
-    closeMemoryMenu();
-    closeTerminalLayoutMenu();
-    closeFontMenu();
-    closeSessionPreview();
-    closeSessionHandoff();
-    closeOrchestraModal();
-    closeProxyModal();
-    closeProjectCtxMenu();
-    closeTermTabCtxMenu();
-    closeProjectCliPicker();
+    if (e.defaultPrevented) return;
+    if (el.confirm.classList.contains('active')) { closeDel(); return; }
+    if (cliLaunchMenuEl) { closeCliLaunchMenu(); return; }
+    if (el.treeCtxMenu.classList.contains('active')) { closeTreeCtx(); return; }
+    if (el.projectCtxMenu?.classList.contains('active')) { closeProjectCtxMenu(); return; }
+    if (el.termTabCtxMenu?.classList.contains('active')) { closeTermTabCtxMenu(); return; }
+    if (el.projectCliPicker?.classList.contains('active')) { closeProjectCliPicker(); return; }
+    if (termEl.themeMenu.classList.contains('active')) { closeThemeMenu(); return; }
+    if (termEl.snippetMenu.classList.contains('active')) { closeSnippetMenu(); return; }
+    if (termEl.memoryMenu?.classList.contains('active')) { closeMemoryMenu(); return; }
+    if (termEl.layoutMenu.classList.contains('active')) { closeTerminalLayoutMenu(); return; }
+    if (termEl.fontMenu.classList.contains('active')) { closeFontMenu(); return; }
+    if (diyEl?.classList.contains('active')) { void diyCancel(); return; }
+    if ($('shared-memory-overlay')?.classList.contains('active')) return; // 由 shared-memory.js 走未保存保护关闭
+    if (el.scanModal.classList.contains('active')) { closeScanModal(); return; }
+    if ($('snippet-modal-overlay')?.classList.contains('active')) { closeSnippetModal(); return; }
+    if ($('remote-overlay')?.classList.contains('active')) { hideRemotePanel(); return; }
+    if (el.proxyOverlay.classList.contains('active')) { closeProxyModal(); return; }
+    if (el.orchestra.classList.contains('active')) { closeOrchestraModal(); return; }
+    if (el.sessionHandoff.classList.contains('active')) { closeSessionHandoff(); return; }
+    if (el.sessionPreview.classList.contains('active')) { closeSessionPreview(); return; }
+    if (el.modal.classList.contains('active')) { closeModal(); return; }
   };
 
   el.proxyEntry.onclick = () => void openProxyModal();
@@ -2865,7 +2922,11 @@ function bind() {
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-    if (e.key === 'k' || e.key === 'K') {
+    const primaryMod = isMacPlatform
+      ? (e.metaKey && !e.ctrlKey)
+      : (e.ctrlKey && !e.metaKey);
+    if (primaryMod && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+      if (document.querySelector('.modal-mask.active')) return;
       e.preventDefault();
       if (!sidebarOpen) setSidebarOpen(true);
       el.sidebarFilter?.focus();
@@ -2898,7 +2959,7 @@ function bind() {
         return;
       }
     }
-    if (!developerTerminalVisible()) return;
+    if (!developerTerminalVisible() || !primaryMod) return;
     if (e.key === '=' || e.key === '+') { e.preventDefault(); setTermFontSize(currentFontSize + 1); }
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); setTermFontSize(currentFontSize - 1); }
     else if (e.key === '0') { e.preventDefault(); setTermFontSize(TERM_FONT_DEFAULT); }
@@ -2962,17 +3023,34 @@ function bind() {
           () => msg('复制失败', 'error'),
         );
       } else if (action === 'trash') {
-        askConfirm(ctx.entry.isDir ? '文件夹' : '文件', ctx.entry.name, async () => {
-          try {
-            await invoke('trash_path', { path: ctx.entry.path });
-            if (ctx.row === treeActiveRow) closePreview(true);
-            const next = ctx.row.nextElementSibling;
-            if (next && next.classList.contains('tree-children')) next.remove();
-            ctx.row.remove();
-            msg('已移到废纸篓', 'success');
-          } catch (e) {
-            msg('删除失败: ' + e, 'error');
-          }
+        const previewPath = previewTextState?.path || '';
+        const targetNorm = ctx.entry.path.replace(/[/\\]+$/, '');
+        const affectsOpenFile = previewPath === ctx.entry.path
+          || (ctx.entry.isDir && (previewPath.startsWith(targetNorm + '/') || previewPath.startsWith(targetNorm + '\\')));
+        if (affectsOpenFile && fileEditorSaving) {
+          msg('文件正在保存，请稍候', 'info');
+          return;
+        }
+        const dirtyNote = affectsOpenFile && isFileEditorDirty()
+          ? '\n当前编辑中的未保存修改也会一并丢失。'
+          : '';
+        showConfirm({
+          title: '移到废纸篓',
+          message: `确定将${ctx.entry.isDir ? '文件夹' : '文件'} ${ctx.entry.name} 移到废纸篓吗？${dirtyNote}`,
+          confirmText: '移到废纸篓',
+          danger: true,
+          onConfirm: async () => {
+            try {
+              await invoke('trash_path', { path: ctx.entry.path });
+              if (ctx.row === treeActiveRow || affectsOpenFile) closePreview(true);
+              const next = ctx.row.nextElementSibling;
+              if (next && next.classList.contains('tree-children')) next.remove();
+              ctx.row.remove();
+              msg('已移到废纸篓', 'success');
+            } catch (e) {
+              msg('删除失败: ' + e, 'error');
+            }
+          },
         });
       }
     };
@@ -3170,12 +3248,12 @@ async function doDelete() {
   const fn = pendingConfirm;
   pendingConfirm = null;
   pendingConfirmCancel = null;
+  el.confirm.classList.remove('active');
+  exitPromptPending = false;
   try {
     await fn();
   } catch (e) {
     msg(typeof e === 'string' ? e : (e.message || '删除失败'), 'error');
-  } finally {
-    closeDel();
   }
 }
 
@@ -3183,6 +3261,7 @@ async function doDelete() {
 // 手机远程是否在对外监听。收起面板不等于停止：用户明确选「保持连接」后服务继续，
 // 两个工作台的入口都挂上"已开启"标记，随时能回来停掉——暴露中的状态必须看得见。
 let remoteLive = false;
+let remoteOpenRevision = 0;
 
 function syncRemoteIndicators() {
   $('remote-entry')?.classList.toggle('is-live', remoteLive);
@@ -3190,11 +3269,17 @@ function syncRemoteIndicators() {
 }
 
 async function openRemote() {
+  const revision = ++remoteOpenRevision;
   $('remote-overlay').classList.add('active');
   const box = $('remote-addrs');
   box.innerHTML = '<div class="remote-loading">获取地址中…</div>';
   try {
     const info = await invoke('terminal_remote_info');
+    if (revision !== remoteOpenRevision) {
+      // 用户在等待期间已经点了停止，确保后端彻底停下、不再翻回 live。
+      invoke('terminal_remote_stop').catch(() => {});
+      return;
+    }
     remoteLive = true;
     syncRemoteIndicators();
     $('remote-pin').textContent = info.pin;
@@ -3218,6 +3303,7 @@ async function openRemote() {
       box.appendChild(card);
     });
   } catch (e) {
+    if (revision !== remoteOpenRevision) return;
     box.innerHTML = '<div class="remote-loading">获取失败</div>';
     $('remote-pin').textContent = '——————';
     msg('获取远程信息失败: ' + e, 'error');
@@ -3229,6 +3315,7 @@ function hideRemotePanel() {
 }
 
 function closeRemote() {
+  remoteOpenRevision += 1;
   hideRemotePanel();
   // 真正停掉手机远程服务（清空 PIN、断开已连接的手机、停止监听），
   // 不只是隐藏这个面板——不然 PIN 和监听会一直有效到应用退出。
@@ -3300,8 +3387,12 @@ function repo(url) {
 // ========== 扫描导入 ==========
 
 let scannedProjects = [];
+let scanBusy = false;
+let scanImporting = false;
 
 async function startScan() {
+  if (scanBusy) return;
+  scanBusy = true;
   try {
     const dir = await invoke('open_pick_directory');
     if (!dir) return;
@@ -3332,6 +3423,8 @@ async function startScan() {
   } catch (e) {
     console.error('扫描失败:', e);
     msg('扫描失败: ' + (e.message || e), 'error');
+  } finally {
+    scanBusy = false;
   }
 }
 
@@ -3341,6 +3434,7 @@ function closeScanModal() {
 }
 
 async function importScanned() {
+  if (scanImporting) return;
   const checkboxes = el.scanList.querySelectorAll('.scan-checkbox');
   const toImport = [];
   checkboxes.forEach((cb, i) => {
@@ -3354,40 +3448,45 @@ async function importScanned() {
     return;
   }
 
-  // 按本地路径去重，跳过已存在的项目，避免重复扫描导入产生重复条目
-  const existingPaths = new Set(projects.map(p => p.localPath));
+  scanImporting = true;
+  try {
+    // 按本地路径去重，跳过已存在的项目，避免重复扫描导入产生重复条目
+    const existingPaths = new Set(projects.map(p => p.localPath));
 
-  let success = 0;
-  let fail = 0;
-  let skipped = 0;
-  for (const p of toImport) {
-    if (existingPaths.has(p.path)) {
-      skipped++;
-      continue;
+    let success = 0;
+    let fail = 0;
+    let skipped = 0;
+    for (const p of toImport) {
+      if (existingPaths.has(p.path)) {
+        skipped++;
+        continue;
+      }
+      try {
+        await invoke('add_project', {
+          name: p.name,
+          localPath: p.path,
+          remoteUrl: p.remoteUrl || '',
+          group: p.group || '',
+          description: '',
+        });
+        existingPaths.add(p.path);
+        success++;
+      } catch (e) {
+        console.error('导入失败:', p.name, e);
+        fail++;
+      }
     }
-    try {
-      await invoke('add_project', {
-        name: p.name,
-        localPath: p.path,
-        remoteUrl: p.remoteUrl || '',
-        group: p.group || '',
-        description: '',
-      });
-      existingPaths.add(p.path);
-      success++;
-    } catch (e) {
-      console.error('导入失败:', p.name, e);
-      fail++;
-    }
+
+    closeScanModal();
+    await load();
+
+    const parts = [`${success} 个成功`];
+    if (skipped) parts.push(`${skipped} 个已存在跳过`);
+    if (fail) parts.push(`${fail} 个失败`);
+    msg(`导入完成：${parts.join('，')}`, fail ? 'error' : 'success');
+  } finally {
+    scanImporting = false;
   }
-
-  closeScanModal();
-  await load();
-
-  const parts = [`${success} 个成功`];
-  if (skipped) parts.push(`${skipped} 个已存在跳过`);
-  if (fail) parts.push(`${fail} 个失败`);
-  msg(`导入完成：${parts.join('，')}`, fail ? 'error' : 'success');
 }
 
 // ========== 内置终端 ==========
@@ -4240,14 +4339,28 @@ function openDiyPanel(theme) {
   diyPreview();
 }
 
+let themeApplyRevision = 0;
+
 async function diyPreview() {
-  try { applyThemeDef(await buildCustomDef(diyEditing)); } catch (_) {}
+  const revision = ++themeApplyRevision;
+  const draft = diyEditing ? { ...diyEditing } : null;
+  if (!draft) return;
+  try {
+    const def = await buildCustomDef(draft);
+    if (revision !== themeApplyRevision || !diyEditing) return;
+    applyThemeDef(def);
+  } catch (_) {}
 }
 
 async function diyCancel() {
+  const revision = ++themeApplyRevision;
   diyEl.classList.remove('active');
   diyEditing = null;
-  try { applyThemeDef(await resolveThemeDef(diyPrevKey)); } catch (_) {}
+  try {
+    const def = await resolveThemeDef(diyPrevKey);
+    if (revision !== themeApplyRevision) return;
+    applyThemeDef(def);
+  } catch (_) {}
   renderThemeMenu();
 }
 
@@ -5174,11 +5287,11 @@ function attachSessionWebgl(session) {
   session.webgl = attachWebgl(session.term, () => {
     session.webgl = null;
     session.contextLosses = (session.contextLosses || 0) + 1;
-    if (session.contextLosses > MAX_WEBGL_CONTEXT_LOSSES || !sessions.has(session.id)) return;
+    if (session.contextLosses > MAX_WEBGL_CONTEXT_LOSSES || sessions.get(session.id) !== session) return;
     if (session.webglReattachTimer) clearTimeout(session.webglReattachTimer);
     session.webglReattachTimer = setTimeout(() => {
       session.webglReattachTimer = null;
-      if (!sessions.has(session.id)) return;
+      if (sessions.get(session.id) !== session) return;
       syncVisibleSessionWebgl({ forceClearAtlas: true });
     }, 300);
   });
@@ -5226,8 +5339,9 @@ function scheduleVisibleAtlasRefresh() {
 }
 
 async function setTermTheme(key, persist = true) {
+  const revision = ++themeApplyRevision;
   const def = await resolveThemeDef(key); // 内置 key 或 custom:<id>
-  if (!def) return;
+  if (!def || revision !== themeApplyRevision) return;
   currentTheme = key;
   if (persist) localStorage.setItem('term-theme', key);
   applyThemeDef(def);
@@ -5495,6 +5609,7 @@ function makeTreeRow(entry, depth) {
       if (clickTimer) return;
       clickTimer = setTimeout(() => {
         clickTimer = null;
+        if (!row.isConnected) return;
         requestOpenPreview(entry.path, entry.name, row);
       }, 220);
     };
@@ -6588,17 +6703,21 @@ function parentDir(p) {
 
 function openTreeCtx(entry, row, e) {
   e.preventDefault();
+  const wasOpen = el.treeCtxMenu.classList.contains('active');
   treeCtx = { entry, row };
   $('ctx-open-label').textContent = entry.isDir ? '打开文件夹' : '打开所在文件夹';
   $('ctx-run-script').style.display = isShellScriptEntry(entry) ? '' : 'none';
   const menu = el.treeCtxMenu;
   menu.classList.add('active');
-  menu.style.left = Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8) + 'px';
-  menu.style.top = Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  menu.style.left = Math.max(8, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  if (!wasOpen) void workspaceController?.setFloatingUiOpen('tree-ctx-menu', true);
 }
 function closeTreeCtx() {
+  const wasOpen = el.treeCtxMenu.classList.contains('active');
   el.treeCtxMenu.classList.remove('active');
   treeCtx = null;
+  if (wasOpen) void workspaceController?.setFloatingUiOpen('tree-ctx-menu', false);
 }
 
 function focusActiveTerminal() {
@@ -6850,8 +6969,24 @@ function renderTerminalPaneLayout() {
   scheduleFitVisibleSessions();
 }
 
-function setTerminalPaneLayout(layout) {
-  terminalPaneLayout = normalizeTerminalPaneLayout(layout);
+function setTerminalPaneLayout(layout, force = false) {
+  const nextLayout = normalizeTerminalPaneLayout(layout);
+  if (!force && fileEditorSaving) {
+    msg('文件正在保存，请稍候', 'info');
+    return;
+  }
+  if (!force && isFileEditorDirty()) {
+    showConfirm({
+      title: '放弃未保存修改？',
+      message: `对 ${previewTextState.name} 的修改尚未保存，切换分屏布局会丢失这些修改。`,
+      confirmText: '放弃并切换',
+      danger: true,
+      onConfirm: () => setTerminalPaneLayout(nextLayout, true),
+    });
+    return;
+  }
+  if (termEl.preview.classList.contains('active')) closePreview(true);
+  terminalPaneLayout = nextLayout;
   terminalPaneAssignments = reconcileTerminalPanes({
     assignments: terminalPaneAssignments,
     sessionIds: [...sessions.keys()],
@@ -7076,7 +7211,6 @@ async function closeSession(id) {
   cleanupTreeDrag();
   const session = sessions.get(id);
   if (!session || sessionCloseCoordinator.isClosing(id)) return false;
-  if (activeSession === id) closePreview(true);
   setSessionClosingState(session, true);
   const closed = await sessionCloseCoordinator.close(id);
   if (!closed && sessions.get(id) === session) setSessionClosingState(session, false);
@@ -7181,6 +7315,7 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
     onOverflow: () => term.write('\r\n\x1b[33m启动期间输入过多，仅保留前 1MB\x1b[0m\r\n'),
   });
   const session = {
+    id,
     term, fit, tabEl, bodyEl, webgl: null, webglReattachTimer: null, contextLosses: 0, name: label, status: 'running', cwd, tool: autoCmd,
     inputBuffer, lastInputAccepted: false, fullAccess,
     paneHeadEl,
@@ -7299,6 +7434,7 @@ function setupTerminalPaneSplitters() {
     drag.splitter.classList.remove('is-dragging');
     drag = null;
     termEl.bodies.classList.remove('is-pane-resizing');
+    termEl.dock.classList.remove('is-pane-resizing');
     document.body.style.userSelect = '';
     document.removeEventListener('mousemove', onMove);
     document.removeEventListener('mouseup', onUp);
@@ -7316,6 +7452,7 @@ function setupTerminalPaneSplitters() {
     drag = { axis, splitter };
     splitter.classList.add('is-dragging');
     termEl.bodies.classList.add('is-pane-resizing');
+    termEl.dock.classList.add('is-pane-resizing');
     document.body.style.userSelect = 'none';
     themePointer.hide();
     document.addEventListener('mousemove', onMove);

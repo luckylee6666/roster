@@ -44,6 +44,7 @@ export function switcherGroups(rows, query) {
         active: row.active === true,
         fullAccess: row.fullAccess === true,
         pane: row.pane === null || row.pane === undefined || row.pane === '' ? null : row.pane,
+        lastUsed: Number(row.lastUsed) || 0,
         index,
       });
     }
