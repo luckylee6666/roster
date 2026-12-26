@@ -286,13 +286,18 @@ export function sessionLayoutEntries(sessions, pending = [], restoreOrder = pend
 }
 
 export async function restoreSessionLayout(layout, createSession, onProgress = () => {}) {
-  const result = { succeeded: 0, failed: 0, cancelled: 0 };
+  const result = { succeeded: 0, failed: 0, cancelled: 0, deferred: 0 };
   for (const [index, item] of layout.entries()) {
     if (!item || typeof item !== 'object') continue;
     onProgress({ phase: 'start', item, index });
     try {
       const autoCmd = restoredCliCommand(typeof item.autoCmd === 'string' ? item.autoCmd : '');
       const outcome = await createSession({ cwd: item.cwd, name: item.name, autoCmd }, item);
+      if (outcome === 'deferred') {
+        result.deferred++;
+        onProgress({ phase: 'deferred', item, index });
+        continue;
+      }
       if (outcome === 'cancelled') {
         result.cancelled++;
         onProgress({ phase: 'cancelled', item, index });
