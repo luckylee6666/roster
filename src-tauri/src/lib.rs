@@ -28,6 +28,7 @@ mod session_budget;
 mod shared_memory;
 mod terminal_launch;
 mod video_preview;
+mod worktree;
 
 /// 手机端远程服务监听端口（局域网）。
 const REMOTE_PORT: u16 = 8787;
@@ -2588,12 +2589,423 @@ impl Default for TerminalState {
     }
 }
 
+/// 从单段 PTY 输出检测“等待关注”即时信号（OSC 9 / 99 / 777 通知或裸 BEL `\x07`）。
+/// 忽略关闭 OSC 0/1/2/7/10/11/133（标题/目录/配色）序列所用的 `\x07` 终止符，避免把普通提示符误判为响铃。
+/// 返回 `(has_explicit_osc_notify, has_bare_bell)`。
+fn detect_terminal_attention_signal(chunk: &[u8]) -> (bool, bool) {
+    let mut has_osc_notify = false;
+    let mut has_bare_bell = false;
+    let mut i = 0;
+    while i < chunk.len() {
+        if chunk[i] == 0x1b && i + 1 < chunk.len() && chunk[i + 1] == b']' {
+            // 扫描 OSC 代码（`ESC ] <code> ; ... (BEL | ESC \)`）
+            let code_start = i + 2;
+            let mut j = code_start;
+            while j < chunk.len() && chunk[j].is_ascii_digit() {
+                j += 1;
+            }
+            let code = &chunk[code_start..j];
+            if j < chunk.len() && chunk[j] == b';' {
+                if code == b"9" || code == b"99" || code == b"777" {
+                    has_osc_notify = true;
+                }
+                // 跳过此 OSC 直到 BEL 或 ST (`ESC \`)，其终止 BEL 不算裸响铃
+                j += 1;
+                while j < chunk.len() {
+                    if chunk[j] == 0x07 {
+                        j += 1;
+                        break;
+                    }
+                    if chunk[j] == 0x1b && j + 1 < chunk.len() && chunk[j + 1] == b'\\' {
+                        j += 2;
+                        break;
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        if chunk[i] == 0x07 {
+            has_bare_bell = true;
+        }
+        i += 1;
+    }
+    (has_osc_notify, has_bare_bell)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitFileDiff {
+    path: String,
+    full_path: String,
+    status: String,
+    diff: String,
+    binary: bool,
+    truncated: bool,
+    additions: u32,
+    deletions: u32,
+}
+
+const MAX_GIT_DIFF_BYTES: usize = 512 * 1024;
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CLIPBOARD_CACHE_BYTES: u64 = 50 * 1024 * 1024;
+const CLIPBOARD_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+
+fn validate_git_rel_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.contains('\0')
+    {
+        return Err("文件路径不合法".into());
+    }
+    for comp in Path::new(trimmed).components() {
+        if !matches!(comp, std::path::Component::Normal(_)) {
+            return Err("文件路径不能包含上级或根路径".into());
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+fn count_diff_stats(diff: &str) -> (u32, u32) {
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            additions = additions.saturating_add(1);
+        } else if line.starts_with('-') {
+            deletions = deletions.saturating_add(1);
+        }
+    }
+    (additions, deletions)
+}
+
+fn build_untracked_file_diff(repo_root: &Path, rel_path: &str) -> Result<GitFileDiff, String> {
+    let target = repo_root.join(rel_path);
+    let mut file = safe_file::open_project_regular_file(repo_root, &target)?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    let limit = MAX_GIT_DIFF_BYTES as u64;
+    Read::take(&mut file, limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let truncated = (bytes.len() as u64) > limit || meta.len() > limit;
+    if bytes.len() > MAX_GIT_DIFF_BYTES {
+        bytes.truncate(MAX_GIT_DIFF_BYTES);
+    }
+    if bytes.iter().take(8192).any(|&b| b == 0) {
+        return Ok(GitFileDiff {
+            path: rel_path.to_string(),
+            full_path: target.to_string_lossy().into_owned(),
+            status: "??".into(),
+            diff: String::new(),
+            binary: true,
+            truncated: false,
+            additions: 0,
+            deletions: 0,
+        });
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut diff = format!(
+        "diff --git a/{rel_path} b/{rel_path}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel_path}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in &lines {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    Ok(GitFileDiff {
+        path: rel_path.to_string(),
+        full_path: target.to_string_lossy().into_owned(),
+        status: "??".into(),
+        diff,
+        binary: false,
+        truncated,
+        additions: lines.len() as u32,
+        deletions: 0,
+    })
+}
+
+fn compute_git_file_diff(cwd: &Path, rel_path: &str) -> Result<GitFileDiff, String> {
+    let rel = validate_git_rel_path(rel_path)?;
+    if !cwd.is_dir() || !has_git_ancestor(cwd) {
+        return Err("当前目录不是 Git 仓库".into());
+    }
+    let top_out = background_command("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["--no-optional-locks", "rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !top_out.status.success() {
+        return Err("当前目录不是 Git 仓库".into());
+    }
+    let repo_root = PathBuf::from(String::from_utf8_lossy(&top_out.stdout).trim());
+    let has_head = background_command("git")
+        .arg("-C")
+        .arg(&repo_root)
+        .args([
+            "--no-optional-locks",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "HEAD",
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let mut args = vec!["--no-optional-locks", "-c", "core.quotePath=false", "diff"];
+    if has_head {
+        args.push("HEAD");
+    }
+    args.extend(["--unified=3", "--no-color", "--", &rel]);
+    let out = background_command("git")
+        .arg("-C")
+        .arg(&repo_root)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let mut raw = if out.status.success() {
+        out.stdout
+    } else {
+        Vec::new()
+    };
+
+    // 若 HEAD diff 为空，尝试未跟踪文件（或初始仓库尚未提交的暂存文件）
+    if raw.is_empty() {
+        let cached_out = background_command("git")
+            .arg("-C")
+            .arg(&repo_root)
+            .args([
+                "--no-optional-locks",
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--cached",
+                "--unified=3",
+                "--no-color",
+                "--",
+                &rel,
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout)
+            .unwrap_or_default();
+        if !cached_out.is_empty() {
+            raw = cached_out;
+        } else if repo_root.join(&rel).is_file() {
+            return build_untracked_file_diff(&repo_root, &rel);
+        }
+    }
+
+    let truncated = raw.len() > MAX_GIT_DIFF_BYTES;
+    if truncated {
+        raw.truncate(MAX_GIT_DIFF_BYTES);
+    }
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let binary = text.contains("Binary files ") && text.contains(" differ");
+    let (additions, deletions) = if binary {
+        (0, 0)
+    } else {
+        count_diff_stats(&text)
+    };
+    let full_path = repo_root.join(&rel).to_string_lossy().into_owned();
+    Ok(GitFileDiff {
+        path: rel,
+        full_path,
+        status: "M".into(),
+        diff: if binary { String::new() } else { text },
+        binary,
+        truncated,
+        additions,
+        deletions,
+    })
+}
+
+#[tauri::command]
+async fn git_file_diff(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    cwd: String,
+    rel_path: String,
+) -> Result<GitFileDiff, String> {
+    let (_, target_dir) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &cwd)?
+    };
+    tauri::async_runtime::spawn_blocking(move || compute_git_file_diff(&target_dir, &rel_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_worktree_list(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+) -> Result<Vec<worktree::GitWorktreeInfo>, String> {
+    let (_, target_dir) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &path)?
+    };
+    tauri::async_runtime::spawn_blocking(move || worktree::list_worktrees(&target_dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_worktree_create(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    path: String,
+    branch: String,
+    base: Option<String>,
+) -> Result<worktree::GitWorktreeCreateResult, String> {
+    let (_, target_dir) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &path)?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        worktree::create_worktree(&target_dir, &branch, base.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_worktree_remove(
+    state: State<'_, Mutex<AppState>>,
+    term_state: State<'_, TerminalState>,
+    repo_path: String,
+    worktree_path: String,
+    force: bool,
+) -> Result<(), String> {
+    let (_, target_dir) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        scoped_workspace_path(&guard, &term_state, &repo_path)?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        worktree::remove_worktree(&target_dir, &worktree_path, force)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn validate_image_magic(ext: &str, bytes: &[u8]) -> bool {
+    match ext {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => {
+            bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
+        }
+        "webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+fn prune_clipboard_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        if now
+            .duration_since(modified)
+            .map(|age| age.as_secs() > CLIPBOARD_CACHE_TTL_SECS)
+            .unwrap_or(false)
+        {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        files.push((path, meta.len(), modified));
+    }
+    let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    if total <= MAX_CLIPBOARD_CACHE_BYTES {
+        return;
+    }
+    files.sort_by_key(|(_, _, modified)| *modified);
+    for (path, len, _) in files {
+        if total <= MAX_CLIPBOARD_CACHE_BYTES {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+fn save_clipboard_image_in_dir(
+    dir: &Path,
+    base64_data: &str,
+    raw_ext: &str,
+) -> Result<String, String> {
+    let ext = match raw_ext
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        _ => return Err("只支持 png、jpg、webp 剪贴板图片".into()),
+    };
+    if base64_data.len() > (MAX_CLIPBOARD_IMAGE_BYTES * 4 / 3 + 16) {
+        return Err("剪贴板图片超过 16MB 上限".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.trim())
+        .map_err(|_| "剪贴板图片数据无效".to_string())?;
+    if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err("剪贴板图片大小不合法".into());
+    }
+    if !validate_image_magic(ext, &bytes) {
+        return Err("剪贴板图片格式校验失败".into());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("创建剪贴板目录失败：{e}"))?;
+    prune_clipboard_dir(dir);
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let short_id = &Uuid::new_v4().simple().to_string()[..8];
+    let dest = dir.join(format!("clip-{ts}-{short_id}.{ext}"));
+    atomic_write(&dest, &bytes).map_err(|e| format!("保存剪贴板图片失败：{e}"))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn save_clipboard_image(base64_data: String, ext: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = data_dir().join("clipboard");
+        save_clipboard_image_in_dir(&dir, &base64_data, &ext)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 监控线程：每秒扫描所有会话，把"活跃后静默超阈值"的会话报给前端。
-fn monitor_attention(app: AppHandle, activity: ActivityMap) {
+fn monitor_attention(app: AppHandle, activity: ActivityMap, hub: RemoteHub) {
     let idle = Duration::from_secs(ATTENTION_IDLE_SECS);
     loop {
         std::thread::sleep(Duration::from_millis(1000));
         let mut fire: Vec<AttentionEvent> = Vec::new();
+        let mut idle_cleared: Vec<String> = Vec::new();
         if let Ok(mut map) = activity.lock() {
             let now = Instant::now();
             for (id, a) in map.iter_mut() {
@@ -2615,10 +3027,16 @@ fn monitor_attention(app: AppHandle, activity: ActivityMap) {
                         name: a.name.clone(),
                         tool: a.tool.clone(),
                     });
+                } else {
+                    idle_cleared.push(id.clone());
                 }
             }
         }
+        for id in idle_cleared {
+            hub.set_session_activity(&id, false, false);
+        }
         for ev in fire {
+            hub.set_session_activity(&ev.id, false, true);
             let _ = app.emit("terminal-attention", ev);
         }
     }
@@ -2840,6 +3258,8 @@ async fn terminal_create(
                     name: sess_name.clone(),
                     tool: sess_tool.clone(),
                     cwd: cwd.clone(),
+                    busy: false,
+                    attention: false,
                 },
             );
             sessions.insert(id.clone(), pty_session);
@@ -2871,19 +3291,41 @@ async fn terminal_create(
                             },
                         );
                         hub_evt.publish(&sid, chunk, data);
-                        // 记录输出活动：新一段活跃则重置起点；持续输出则累加
+                        let (osc_notify, bare_bell) = detect_terminal_attention_signal(chunk);
+                        let mut instant_attention: Option<AttentionEvent> = None;
+                        let mut is_busy = true;
+                        // 记录输出活动：新一段活跃则重置起点；持续输出则累加；检测到 OSC 通知或活跃后裸 BEL 则立即提醒。
                         if let Ok(mut map) = act_evt.lock() {
                             if let Some(a) = map.get_mut(&sid) {
                                 let now = Instant::now();
-                                if !a.busy {
-                                    a.burst_start = now;
-                                    a.burst_bytes = 0;
+                                let had_activity = a.busy || a.burst_bytes >= 64;
+                                if osc_notify || (bare_bell && had_activity && !a.notified) {
+                                    a.busy = false;
+                                    a.notified = true;
+                                    a.last_output = now;
+                                    is_busy = false;
+                                    instant_attention = Some(AttentionEvent {
+                                        id: sid.clone(),
+                                        name: a.name.clone(),
+                                        tool: a.tool.clone(),
+                                    });
+                                } else {
+                                    if !a.busy {
+                                        a.burst_start = now;
+                                        a.burst_bytes = 0;
+                                    }
+                                    a.busy = true;
+                                    a.notified = false;
+                                    a.last_output = now;
+                                    a.burst_bytes += n;
                                 }
-                                a.busy = true;
-                                a.notified = false;
-                                a.last_output = now;
-                                a.burst_bytes += n;
                             }
+                        }
+                        if let Some(ev) = instant_attention {
+                            hub_evt.set_session_activity(&sid, false, true);
+                            let _ = app_evt.emit("terminal-attention", ev);
+                        } else {
+                            hub_evt.set_session_activity(&sid, is_busy, false);
                         }
                     }
                     Err(error) => {
@@ -3276,6 +3718,7 @@ pub fn run() {
     let state = Mutex::new(AppState::new(&active_data_dir));
     let term_state = TerminalState::default();
     let activity_for_monitor = term_state.activity.clone();
+    let hub_for_monitor = term_state.hub.clone();
 
     tauri::Builder::default()
         .plugin(companion_navigation_policy())
@@ -3292,7 +3735,9 @@ pub fn run() {
             native_esc::install_native_esc_monitor(app.handle().clone());
             // 会话状态感知：监控线程扫描"活跃后静默"的终端，emit terminal-attention
             let mon_app = app.handle().clone();
-            std::thread::spawn(move || monitor_attention(mon_app, activity_for_monitor));
+            std::thread::spawn(move || {
+                monitor_attention(mon_app, activity_for_monitor, hub_for_monitor)
+            });
             // 版本号显示在原生标题栏（来自 Cargo.toml，单一来源）
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_title(&format!("{app_name} v{}", env!("CARGO_PKG_VERSION")));
@@ -3364,6 +3809,11 @@ pub fn run() {
             notify,
             git_status_batch,
             git_branch,
+            git_file_diff,
+            git_worktree_list,
+            git_worktree_create,
+            git_worktree_remove,
+            save_clipboard_image,
             project_context,
             ensure_project_memory,
             shared_memory_initialize,
@@ -4077,6 +4527,8 @@ mod tests {
                     name: "T1".into(),
                     tool: "shell".into(),
                     cwd: term_dir.path().to_string_lossy().into_owned(),
+                    busy: false,
+                    attention: false,
                 },
             );
             if let Some(home) = dirs::home_dir() {
@@ -4087,6 +4539,8 @@ mod tests {
                         name: "Home".into(),
                         tool: "shell".into(),
                         cwd: home.to_string_lossy().into_owned(),
+                        busy: false,
+                        attention: false,
                     },
                 );
             }
@@ -4146,5 +4600,89 @@ mod tests {
         assert!(files
             .iter()
             .any(|f| f.status == "??" && f.path.ends_with("new file.txt")));
+    }
+
+    #[test]
+    fn detect_terminal_attention_signal_distinguishes_osc_title_from_notify_and_bell() {
+        // OSC 0 / 2 窗口标题使用 \x07 结尾，不算响铃
+        assert_eq!(
+            detect_terminal_attention_signal(b"\x1b]0;~/project\x07prompt$ "),
+            (false, false)
+        );
+        assert_eq!(
+            detect_terminal_attention_signal(b"\x1b]2;zsh\x07"),
+            (false, false)
+        );
+        // OSC 9 / 99 / 777 通知应立即识别
+        assert_eq!(
+            detect_terminal_attention_signal(b"\x1b]9;Task finished\x07"),
+            (true, false)
+        );
+        assert_eq!(
+            detect_terminal_attention_signal(b"\x1b]99;i=1:d=0;done\x1b\\"),
+            (true, false)
+        );
+        assert_eq!(
+            detect_terminal_attention_signal(b"\x1b]777;notify;Claude;Ready\x07"),
+            (true, false)
+        );
+        // 独立 BEL 应识别为裸响铃
+        assert_eq!(
+            detect_terminal_attention_signal(b"Done!\x07\r\n"),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn compute_git_file_diff_handles_modified_untracked_binary_and_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_git = |args: &[&str]| {
+            let status = background_command("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        fs::write(dir.path().join("app.js"), "const a = 1;\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        fs::write(dir.path().join("app.js"), "const a = 2;\nconst b = 3;\n").unwrap();
+        let modified = compute_git_file_diff(dir.path(), "app.js").unwrap();
+        assert!(!modified.binary);
+        assert_eq!(modified.additions, 2);
+        assert_eq!(modified.deletions, 1);
+        assert!(modified.diff.contains("+const a = 2;"));
+
+        fs::write(dir.path().join("new.txt"), "hello\nworld\n").unwrap();
+        let untracked = compute_git_file_diff(dir.path(), "new.txt").unwrap();
+        assert_eq!(untracked.status, "??");
+        assert_eq!(untracked.additions, 2);
+        assert!(untracked.diff.contains("+hello"));
+
+        fs::write(dir.path().join("raw.bin"), b"\x00\x01\x02\x03").unwrap();
+        let bin = compute_git_file_diff(dir.path(), "raw.bin").unwrap();
+        assert!(bin.binary);
+
+        assert!(compute_git_file_diff(dir.path(), "../escape.txt").is_err());
+        assert!(compute_git_file_diff(dir.path(), "--no-index").is_err());
+    }
+
+    #[test]
+    fn save_clipboard_image_validates_magic_and_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let saved = save_clipboard_image_in_dir(dir.path(), png_b64, "png").unwrap();
+        assert!(Path::new(&saved).is_file());
+        assert!(saved.ends_with(".png"));
+        // 非法后缀与伪造 PNG 头必须拒绝
+        assert!(save_clipboard_image_in_dir(dir.path(), png_b64, "svg").is_err());
+        let bogus_b64 = base64::engine::general_purpose::STANDARD.encode(b"not a png");
+        assert!(save_clipboard_image_in_dir(dir.path(), &bogus_b64, "png").is_err());
     }
 }

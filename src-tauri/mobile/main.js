@@ -68,15 +68,19 @@ function renderTerminals(items) {
     body.appendChild(empty);
     return;
   }
+  const sorted = [...items].sort((a, b) => Number(Boolean(b.attention)) - Number(Boolean(a.attention)));
+  const waitingCount = sorted.filter(item => item.attention).length;
   const heading = document.createElement('div');
   heading.className = 'section-title';
-  heading.textContent = `打开的终端 · ${items.length}`;
+  heading.textContent = waitingCount
+    ? `打开的终端 · ${sorted.length}（${waitingCount} 待处理）`
+    : `打开的终端 · ${sorted.length}`;
   const group = document.createElement('div');
   group.className = 'group';
-  items.forEach(item => {
+  sorted.forEach(item => {
     const row = document.createElement('button');
     row.type = 'button';
-    row.className = 'row';
+    row.className = item.attention ? 'row is-waiting' : 'row';
     const icon = document.createElement('span');
     icon.className = 'term-icon';
     icon.innerHTML = ICON.terminal;
@@ -89,9 +93,16 @@ function renderTerminals(items) {
     sub.className = 'row-sub';
     sub.textContent = item.tool || 'shell';
     main.append(title, sub);
+    row.append(icon, main);
+    if (item.attention || item.busy) {
+      const badge = document.createElement('span');
+      badge.className = item.attention ? 'row-badge is-waiting' : 'row-badge is-busy';
+      badge.textContent = item.attention ? '待处理' : '运行中';
+      row.append(badge);
+    }
     const chev = document.createElement('span');
     chev.innerHTML = ICON.chev;
-    row.append(icon, main, chev.firstChild);
+    row.append(chev.firstChild);
     row.addEventListener('click', () => void openTerminal(item));
     group.appendChild(row);
   });
