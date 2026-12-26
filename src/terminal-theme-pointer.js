@@ -79,6 +79,8 @@ export function installThemePointer(dock, environment = {}) {
   const usesNativeResizeCursor = target => dock.classList.contains('is-resizing')
     || dock.classList.contains('is-tree-resizing')
     || dock.classList.contains('is-session-rail-resizing')
+    || dock.classList.contains('is-companion-resizing')
+    || dock.classList.contains('is-pane-resizing')
     || !!target?.closest?.('.terminal-resize, .tree-splitter, .session-rail-splitter, .term-nav-splitter, .terminal-pane-splitter, .companion-splitter, .companion-panel');
 
   const renderPosition = () => {

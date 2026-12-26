@@ -5489,11 +5489,11 @@ html[data-theme-tone="light"] .picker-cli-btn.is-recent { background: rgba(47, 1
 .snippet-quick-card:hover { background: var(--blue); border-color: var(--blue); color: #fff; transform: translateX(-2px); }
 .snippet-quick-card:active { transform: scale(0.98); }
 
-/* 文件内容预览：覆盖在终端内容区上 */
+/* 文件内容预览：覆盖在终端内容区上（高于 #snippet-quick(7) 与 .terminal-pane-splitter(8)） */
 .file-preview {
   position: absolute;
   inset: 0;
-  z-index: 6;
+  z-index: 9;
   display: none;
   flex-direction: column;
   background: #14171e;
@@ -6444,3 +6444,136 @@ html[data-theme-tone="light"] .picker-cli-btn.is-recent { background: rgba(47, 1
 .shared-memory-receipt { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--bg-0, #f7f8fa); color: var(--text-2, #777); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .shared-memory-advanced { border-top: 1px solid var(--border, #e5e7eb); margin-top: 20px; padding-top: 14px; }
 .shared-memory-advanced > summary { cursor: pointer; color: var(--text-2, #777); font-size: 12px; }
+
+/* ===== 浅色主题（素笺暖白）后置覆盖：确保盖过文末深色编辑器/Markdown/CSV/DIY/编排条规则 ===== */
+.terminal-dock[data-theme-tone="light"] .file-preview,
+.terminal-dock[data-theme-tone="light"] .file-preview-body,
+.terminal-dock[data-theme-tone="light"] .file-editor,
+.terminal-dock[data-theme-tone="light"] .file-editor-input {
+  background: #fbf8f2;
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .file-preview-head,
+.terminal-dock[data-theme-tone="light"] .file-editor-footer {
+  background: #f1ece1;
+  border-color: rgba(62, 50, 36, 0.14);
+  color: #5b5348;
+}
+.terminal-dock[data-theme-tone="light"] .file-preview-name {
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .file-editor-line-numbers {
+  background: #f3eee4;
+  border-right-color: rgba(62, 50, 36, 0.12);
+  color: #8f8679;
+}
+.terminal-dock[data-theme-tone="light"] .file-editor-input {
+  caret-color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .file-editor-input::selection {
+  color: #1f1d1a;
+  background: rgba(47, 101, 214, 0.24);
+}
+.terminal-dock[data-theme-tone="light"] .file-preview-head .file-save-btn {
+  color: #267340;
+}
+.terminal-dock[data-theme-tone="light"] .file-preview-head .file-save-btn:disabled {
+  color: #9e9587;
+}
+.terminal-dock[data-theme-tone="light"] .markdown-body h1,
+.terminal-dock[data-theme-tone="light"] .markdown-body h2,
+.terminal-dock[data-theme-tone="light"] .markdown-body h3 {
+  color: #23201c;
+}
+.terminal-dock[data-theme-tone="light"] .markdown-body a {
+  color: #2457b8;
+}
+.terminal-dock[data-theme-tone="light"] .markdown-body code {
+  background: rgba(62, 50, 36, 0.08);
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .markdown-body pre {
+  background: #f3eee4;
+  border-color: rgba(62, 50, 36, 0.14);
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .markdown-body blockquote {
+  color: #6b6257;
+  border-left-color: rgba(62, 50, 36, 0.24);
+}
+.terminal-dock[data-theme-tone="light"] .markdown-body th,
+.terminal-dock[data-theme-tone="light"] .csv-table th {
+  background: #efe9dc;
+  color: #23201c;
+  border-color: rgba(62, 50, 36, 0.15);
+}
+.terminal-dock[data-theme-tone="light"] .markdown-body td,
+.terminal-dock[data-theme-tone="light"] .csv-table td {
+  border-color: rgba(62, 50, 36, 0.13);
+}
+.terminal-dock[data-theme-tone="light"] .csv-table tr:nth-child(even) td {
+  background: rgba(62, 50, 36, 0.035);
+}
+.terminal-dock[data-theme-tone="light"] #term-font-value {
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .term-diy {
+  background: rgba(251, 248, 242, 0.96);
+  border-color: rgba(62, 50, 36, 0.16);
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .term-diy-head,
+.terminal-dock[data-theme-tone="light"] .term-diy-row > label,
+.terminal-dock[data-theme-tone="light"] .term-diy-fx {
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .term-diy-dimval,
+.terminal-dock[data-theme-tone="light"] .term-diy-x {
+  color: #6d6458;
+}
+.terminal-dock[data-theme-tone="light"] .term-diy-x:hover {
+  background: rgba(62, 50, 36, 0.09);
+  color: #23201c;
+}
+.terminal-dock[data-theme-tone="light"] .term-diy-input,
+.terminal-dock[data-theme-tone="light"] .term-diy-chip {
+  background: #f3eee4;
+  border-color: rgba(62, 50, 36, 0.18);
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .term-diy-chip:hover {
+  border-color: rgba(47, 101, 214, 0.42);
+  color: #1f4ba5;
+}
+.terminal-dock[data-theme-tone="light"] .term-diy-chip.on {
+  background: rgba(47, 101, 214, 0.14);
+  border-color: rgba(47, 101, 214, 0.42);
+  color: #1f4ba5;
+}
+.terminal-dock[data-theme-tone="light"] .term-tab.attention,
+.terminal-dock[data-theme-tone="light"] .term-tab.attention .term-tab-name {
+  color: #8f4f00;
+}
+.terminal-dock[data-theme-tone="light"] .orchestra-chip {
+  background: #f3eee4;
+  border-color: rgba(62, 50, 36, 0.16);
+  color: #2b2926;
+}
+.terminal-dock[data-theme-tone="light"] .orchestra-chip[data-role="brain"] {
+  border-color: rgba(47, 101, 214, 0.36);
+  background: rgba(47, 101, 214, 0.10);
+  color: #1f4ba5;
+}
+.terminal-dock[data-theme-tone="light"] .orchestra-chip[data-role="worker"] {
+  border-color: rgba(45, 122, 71, 0.34);
+  background: rgba(45, 122, 71, 0.10);
+  color: #1f6b3a;
+}
+.terminal-dock[data-theme-tone="light"] .orchestra-chip small {
+  color: #6d6458;
+}
+.terminal-dock[data-theme-tone="light"] .term-pane-close:hover,
+.terminal-dock[data-theme-tone="light"] .session-rail-action-btn:hover {
+  background: rgba(62, 50, 36, 0.09);
+  color: #23201c;
+}

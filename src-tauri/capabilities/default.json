@@ -14,7 +14,6 @@
     "core:webview:allow-set-webview-focus",
     "core:webview:allow-webview-show",
     "core:webview:allow-webview-hide",
-    "core:webview:allow-webview-close",
-    "opener:default"
+    "core:webview:allow-webview-close"
   ]
 }

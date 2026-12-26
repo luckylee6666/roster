@@ -46,10 +46,14 @@ pub fn normalize_proxy_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    if trimmed
-        .chars()
-        .any(|ch| ch.is_whitespace() || ch == '<' || ch == '>' || ch == '\\')
-    {
+    if trimmed.chars().any(|ch| {
+        ch.is_whitespace()
+            || ch.is_control()
+            || matches!(
+                ch,
+                '<' | '>' | '\\' | '\'' | '"' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}'
+            )
+    }) {
         return Err("代理地址含有非法字符".into());
     }
     let with_scheme = if trimmed.contains("://") {
@@ -89,7 +93,13 @@ pub fn normalize_no_proxy(raw: &str) -> String {
     let joined = raw
         .split(',')
         .map(str::trim)
-        .filter(|part| !part.is_empty())
+        .filter(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'.' | b'-' | b'_' | b':' | b'*' | b'/' | b'[' | b']')
+                })
+        })
         .collect::<Vec<_>>()
         .join(",");
     if joined.is_empty() {
@@ -310,5 +320,17 @@ mod tests {
             redact_proxy_url("http://user:secret@127.0.0.1:7890"),
             "http://***@127.0.0.1:7890"
         );
+    }
+
+    #[test]
+    fn rejects_control_chars_quotes_and_sanitizes_no_proxy() {
+        assert!(normalize_proxy_url("http://127.0.0.1:7890\nexport X=1").is_err());
+        assert!(normalize_proxy_url("http://127.0.0.1:7890'foo").is_err());
+        assert!(normalize_proxy_url("http://127.0.0.1:7890\u{2019}foo").is_err());
+        assert_eq!(
+            normalize_no_proxy(" localhost, 127.0.0.1, evil$(rm), .corp.local "),
+            "localhost,127.0.0.1,.corp.local"
+        );
+        assert_eq!(normalize_no_proxy("evil;rm\nfoo"), DEFAULT_NO_PROXY);
     }
 }

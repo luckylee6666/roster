@@ -28,11 +28,13 @@ struct Video {
     size: u64,
     mime: &'static str,
     closed: AtomicBool,
+    seq: u64,
 }
 
 #[derive(Clone)]
 pub(crate) struct VideoPreviews {
     files: Arc<Mutex<HashMap<String, Arc<Video>>>>,
+    seq: Arc<std::sync::atomic::AtomicU64>,
     port: Arc<OnceCell<u16>>,
     streams: Arc<Semaphore>,
     opening: Arc<Semaphore>,
@@ -42,6 +44,7 @@ impl Default for VideoPreviews {
     fn default() -> Self {
         Self {
             files: Arc::default(),
+            seq: Arc::default(),
             port: Arc::default(),
             streams: Arc::new(Semaphore::new(8)),
             opening: Arc::new(Semaphore::new(4)),
@@ -60,7 +63,12 @@ pub(crate) struct VideoSource {
 
 #[cfg(unix)]
 fn read_at(file: &fs::File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
-    std::os::unix::fs::FileExt::read_at(file, bytes, offset)
+    loop {
+        match std::os::unix::fs::FileExt::read_at(file, bytes, offset) {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
+    }
 }
 #[cfg(windows)]
 fn read_at(file: &fs::File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
@@ -142,6 +150,7 @@ fn open_video(project: &str, path: &str) -> Result<Video, String> {
         size: metadata.len(),
         mime,
         closed: AtomicBool::new(false),
+        seq: 0,
     })
 }
 
@@ -152,9 +161,10 @@ impl VideoPreviews {
             .clone()
             .try_acquire_owned()
             .map_err(|_| "正在打开视频，请稍后重试")?;
-        let video = tokio::task::spawn_blocking(move || open_video(&project, &path))
+        let mut video = tokio::task::spawn_blocking(move || open_video(&project, &path))
             .await
             .map_err(|_| "视频读取任务失败")??;
+        video.seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let port = *self
             .port
             .get_or_try_init(|| async {
@@ -182,8 +192,18 @@ impl VideoPreviews {
             size: video.size,
         };
         let mut files = self.files.lock().map_err(|_| "视频预览正在更新")?;
-        if files.len() >= MAX_PREVIEWS {
-            return Err("打开的视频过多，请关闭旧预览后重试".into());
+        // 超过槽位上限时淘汰最早打开的预览，避免 WebView 刷新后残留 token 永久占满。
+        while files.len() >= MAX_PREVIEWS {
+            let Some(oldest_key) = files
+                .iter()
+                .min_by_key(|(_, entry)| entry.seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = files.remove(&oldest_key) {
+                evicted.closed.store(true, Ordering::Release);
+            }
         }
         files.insert(token, Arc::new(video));
         Ok(source)
@@ -555,6 +575,28 @@ mod tests {
         assert!(result.ends_with(&bytes[..12]));
         state.close(&source.token);
         assert!(exchange(source.token).await.starts_with(b"HTTP/1.1 404"));
+    }
+
+    #[tokio::test]
+    async fn evicts_oldest_preview_when_max_previews_reached() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, _) = sample(root.path());
+        let state = VideoPreviews::default();
+        let mut tokens = Vec::new();
+        for _ in 0..=MAX_PREVIEWS {
+            let source = state
+                .open(
+                    root.path().to_str().unwrap().into(),
+                    path.to_str().unwrap().into(),
+                )
+                .await
+                .unwrap();
+            tokens.push(source.token);
+        }
+        let guard = state.files.lock().unwrap();
+        assert_eq!(guard.len(), MAX_PREVIEWS);
+        assert!(!guard.contains_key(&tokens[0]), "达到上限时应淘汰最旧预览");
+        assert!(guard.contains_key(tokens.last().unwrap()));
     }
 
     #[cfg(unix)]

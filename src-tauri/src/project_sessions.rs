@@ -697,15 +697,7 @@ fn claude_session_from_jsonl(
         return None;
     }
     let mut file = fs::File::open(path).ok()?;
-    let mut buf = String::new();
-    let _ = file
-        .by_ref()
-        .take(CLAUDE_TITLE_READ_LIMIT)
-        .read_to_string(&mut buf);
-    if buf.is_empty() {
-        file.seek(SeekFrom::Start(0)).ok()?;
-        let _ = file.take(8 * 1024).read_to_string(&mut buf);
-    }
+    let buf = read_lossy_prefix(&mut file, CLAUDE_TITLE_READ_LIMIT);
     let mut raw_title = String::new();
     for line in buf.lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -762,23 +754,40 @@ fn find_claude_project_dir(home: &Path, cwd: &str) -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn find_claude_project_dir_for_cwd(cwd: &str) -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    find_claude_project_dir(&home, cwd)
+}
+
 fn list_claude_sessions(home: &Path, cwd: &str) -> Vec<ProjectHistorySession> {
     let Some(dir) = find_claude_project_dir(home, cwd) else {
         return Vec::new();
     };
     let allow_missing = is_encoded_claude_dir(&dir, cwd);
-    let mut sessions = Vec::new();
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(_) => return sessions,
+        Err(_) => return Vec::new(),
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-            continue;
-        }
+    let mut candidates = entries
+        .flatten()
+        .map(|entry| {
+            let mtime = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .map(millis)
+                .unwrap_or(0);
+            (mtime, entry.path())
+        })
+        .filter(|(_, path)| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
+    let mut sessions = Vec::new();
+    for (_, path) in candidates {
         if let Some(session) = claude_session_from_jsonl(&path, cwd, allow_missing) {
             sessions.push(session);
+            if sessions.len() >= MAX_SESSIONS_PER_TOOL {
+                break;
+            }
         }
     }
     sessions.sort_by_key(|session| std::cmp::Reverse(session.at_ms));
@@ -1429,32 +1438,43 @@ fn codex_session_from_jsonl(home: &Path, path: &Path, cwd: &str) -> Option<Proje
 
 fn list_codex_sessions(home: &Path, cwd: &str) -> Vec<ProjectHistorySession> {
     let root = home.join(".codex").join("sessions");
-    let mut sessions = Vec::new();
-    let mut scanned = 0;
-    for year in sorted_named_dirs(&root).into_iter().rev() {
+    let mut candidates = Vec::new();
+    let mut collected = 0;
+    let collect_cap = CODEX_SCAN_LIMIT.saturating_mul(4);
+    'walk: for year in sorted_named_dirs(&root).into_iter().rev() {
         for month in sorted_named_dirs(&year).into_iter().rev() {
             for day in sorted_named_dirs(&month).into_iter().rev() {
-                let mut files = fs::read_dir(&day)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
-                    .collect::<Vec<_>>();
-                files.sort();
-                for file in files.into_iter().rev() {
-                    scanned += 1;
-                    if scanned > CODEX_SCAN_LIMIT {
-                        return finalize_sessions(sessions);
+                let entries = match fs::read_dir(&day) {
+                    Ok(entries) => entries,
+                    Err(_) => continue,
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+                        continue;
                     }
-                    if let Some(session) = codex_session_from_jsonl(home, &file, cwd) {
-                        sessions.push(session);
-                        if sessions.len() >= MAX_SESSIONS_PER_TOOL {
-                            return finalize_sessions(sessions);
-                        }
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .map(millis)
+                        .unwrap_or(0);
+                    candidates.push((mtime, path));
+                    collected += 1;
+                    if collected >= collect_cap {
+                        break 'walk;
                     }
                 }
+            }
+        }
+    }
+    // 按文件修改时间降序优先解析，避免最近续接过的老日期 Codex 会话被新日期条目挤出上限。
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut sessions = Vec::new();
+    for (_, file) in candidates.into_iter().take(CODEX_SCAN_LIMIT) {
+        if let Some(session) = codex_session_from_jsonl(home, &file, cwd) {
+            sessions.push(session);
+            if sessions.len() >= MAX_SESSIONS_PER_TOOL {
+                break;
             }
         }
     }
@@ -1469,11 +1489,19 @@ fn finalize_sessions(mut sessions: Vec<ProjectHistorySession>) -> Vec<ProjectHis
 
 fn opencode_db_paths(home: &Path) -> Vec<PathBuf> {
     let mut paths = vec![home.join(".local/share/opencode/opencode.db")];
-    if let Some(dir) = dirs::data_dir() {
-        paths.push(dir.join("opencode").join("opencode.db"));
-    }
-    if let Some(dir) = dirs::data_local_dir() {
-        paths.push(dir.join("opencode").join("opencode.db"));
+    if dirs::home_dir().as_deref() == Some(home) {
+        if let Some(dir) = dirs::data_dir() {
+            let candidate = dir.join("opencode").join("opencode.db");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+        if let Some(dir) = dirs::data_local_dir() {
+            let candidate = dir.join("opencode").join("opencode.db");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
     }
     paths
 }
@@ -1578,11 +1606,19 @@ fn list_opencode_sessions(home: &Path, cwd: &str) -> Vec<ProjectHistorySession> 
 
 fn mimo_db_paths(home: &Path) -> Vec<PathBuf> {
     let mut paths = vec![home.join(".local/share/mimocode/mimocode.db")];
-    if let Some(dir) = dirs::data_dir() {
-        paths.push(dir.join("mimocode").join("mimocode.db"));
-    }
-    if let Some(dir) = dirs::data_local_dir() {
-        paths.push(dir.join("mimocode").join("mimocode.db"));
+    if dirs::home_dir().as_deref() == Some(home) {
+        if let Some(dir) = dirs::data_dir() {
+            let candidate = dir.join("mimocode").join("mimocode.db");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+        if let Some(dir) = dirs::data_local_dir() {
+            let candidate = dir.join("mimocode").join("mimocode.db");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
     }
     paths
 }
@@ -1654,11 +1690,7 @@ fn qwen_session_from_jsonl(
         return None;
     }
     let mut file = fs::File::open(path).ok()?;
-    let mut buf = String::new();
-    let _ = file
-        .by_ref()
-        .take(CLAUDE_TITLE_READ_LIMIT)
-        .read_to_string(&mut buf);
+    let buf = read_lossy_prefix(&mut file, CLAUDE_TITLE_READ_LIMIT);
     let mut raw_title = String::new();
     for line in buf.lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -2248,10 +2280,11 @@ fn resolve_pi_session_path_in_directory(
     reject_pi_symlink_path(directory)?;
     let entries = fs::read_dir(directory).map_err(|_| "找不到这个 Pi 会话".to_string())?;
     let mut matches = Vec::new();
-    let mut scanned = 0_usize;
+    let mut seen_entries = 0_usize;
+    let mut opened_headers = 0_usize;
     for entry in entries.flatten() {
-        scanned += 1;
-        if scanned > PI_SESSION_SCAN_LIMIT {
+        seen_entries += 1;
+        if seen_entries > PI_SESSION_DIRECTORY_ENTRY_LIMIT {
             return Err("Pi 会话目录超过扫描上限".into());
         }
         let kind = match entry.file_type() {
@@ -2262,6 +2295,10 @@ fn resolve_pi_session_path_in_directory(
         let path = entry.path();
         if pi_session_filename_id(&path) != Some(id.as_str()) {
             continue;
+        }
+        opened_headers += 1;
+        if opened_headers > PI_SESSION_SCAN_LIMIT {
+            return Err("Pi 会话目录超过扫描上限".into());
         }
         if verify_pi_header(&path, cwd, Some(&id)).is_some() {
             matches.push(path);
@@ -3040,10 +3077,45 @@ fn find_codex_session_file(home: &Path, cwd: &str, session_id: &str) -> Result<f
     Err("找不到这个 Codex 会话".into())
 }
 
-fn find_opencode_db(home: &Path) -> Option<PathBuf> {
+fn existing_opencode_dbs(home: &Path) -> Vec<PathBuf> {
     opencode_db_paths(home)
         .into_iter()
-        .find(|path| path.is_file())
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+fn preview_opencode(
+    home: &Path,
+    cwd: &str,
+    session_id: &str,
+) -> Result<ProjectHistoryPreview, String> {
+    let dbs = existing_opencode_dbs(home);
+    if dbs.is_empty() {
+        return Err("找不到 OpenCode 会话库".into());
+    }
+    let mut last_err = None;
+    for db in dbs {
+        match preview_sqlite_session(&db, "opencode", cwd, session_id) {
+            Ok(preview) => return Ok(preview),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "找不到这个 OpenCode 会话".into()))
+}
+
+fn delete_opencode(home: &Path, cwd: &str, session_id: &str) -> Result<(), String> {
+    let dbs = existing_opencode_dbs(home);
+    if dbs.is_empty() {
+        return Err("找不到 OpenCode 会话库".into());
+    }
+    let mut last_err = None;
+    for db in dbs {
+        match delete_sqlite_session(&db, "opencode", cwd, session_id) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "找不到这个 OpenCode 会话".into()))
 }
 
 fn preview_sqlite_session(
@@ -3165,49 +3237,26 @@ fn delete_sqlite_session(
     Ok(())
 }
 
-fn find_mimo_db(home: &Path) -> Option<PathBuf> {
-    mimo_db_paths(home).into_iter().find(|path| path.is_file())
+fn existing_mimo_dbs(home: &Path) -> Vec<PathBuf> {
+    mimo_db_paths(home)
+        .into_iter()
+        .filter(|path| path.is_file())
+        .collect()
 }
 
 fn preview_mimo(home: &Path, cwd: &str, session_id: &str) -> Result<ProjectHistoryPreview, String> {
-    let id = require_component_id(session_id)?;
-    let db_path = find_mimo_db(home).ok_or_else(|| "找不到 MiMo Code 会话库".to_string())?;
-    let connection =
-        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| error.to_string())?;
-    let normalized = crate::project_memory::normalize_project_cwd(cwd);
-    let slash = format!("{normalized}/");
-    let backslash = format!("{normalized}\\");
-    let mut statement = connection
-        .prepare(
-            "SELECT title, time_updated, directory
-             FROM session
-             WHERE id = ?1
-               AND (parent_id IS NULL OR parent_id = '')
-               AND directory IN (?2, ?3, ?4)
-             LIMIT 1",
-        )
-        .map_err(|error| error.to_string())?;
-    let row = statement
-        .query_row(rusqlite::params![id, normalized, slash, backslash], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|_| "找不到这个 MiMo Code 会话".to_string())?;
-    let (title, time_updated, directory) = row;
-    if !same_project_cwd(&directory, cwd) {
-        return Err("找不到这个 MiMo Code 会话".into());
+    let dbs = existing_mimo_dbs(home);
+    if dbs.is_empty() {
+        return Err("找不到 MiMo Code 会话库".into());
     }
-    Ok(ProjectHistoryPreview {
-        id,
-        tool: "mimo".into(),
-        title: preview_title(&title),
-        at_ms: time_updated.max(0) as u64,
-        body: preview_excerpt(&title, PREVIEW_BODY_LIMIT),
-    })
+    let mut last_err = None;
+    for db in dbs {
+        match preview_sqlite_session(&db, "mimo", cwd, session_id) {
+            Ok(preview) => return Ok(preview),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "找不到这个 MiMo Code 会话".into()))
 }
 
 fn mimo_table_has_column(
@@ -3228,9 +3277,23 @@ fn mimo_table_has_column(
 }
 
 fn delete_mimo(home: &Path, cwd: &str, session_id: &str) -> Result<(), String> {
+    let dbs = existing_mimo_dbs(home);
+    if dbs.is_empty() {
+        return Err("找不到 MiMo Code 会话库".into());
+    }
+    let mut last_err = None;
+    for db_path in dbs {
+        match delete_mimo_from_db(&db_path, cwd, session_id) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "找不到这个 MiMo Code 会话".into()))
+}
+
+fn delete_mimo_from_db(db_path: &Path, cwd: &str, session_id: &str) -> Result<(), String> {
     let id = require_component_id(session_id)?;
-    let db_path = find_mimo_db(home).ok_or_else(|| "找不到 MiMo Code 会话库".to_string())?;
-    let mut connection = rusqlite::Connection::open(&db_path).map_err(|error| error.to_string())?;
+    let mut connection = rusqlite::Connection::open(db_path).map_err(|error| error.to_string())?;
     connection
         .busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|error| error.to_string())?;
@@ -3751,22 +3814,32 @@ fn sqlite_message_candidates_bounded(
     Ok((candidates, truncated))
 }
 
-fn sqlite_message_candidates(
+fn sqlite_handoff_candidates_bounded(
     db_path: &Path,
     cwd: &str,
     session_id: &str,
-    part_limit: i64,
-) -> Result<Vec<SessionHandoffMessage>, String> {
-    sqlite_message_candidates_bounded(db_path, cwd, session_id, part_limit)
-        .map(|(messages, _)| messages)
+) -> Result<(Vec<SessionHandoffMessage>, bool), String> {
+    sqlite_message_candidates_bounded(db_path, cwd, session_id, 96)
 }
 
-fn sqlite_handoff_candidates(
-    db_path: &Path,
+fn sqlite_handoff_from_dbs(
+    dbs: Vec<PathBuf>,
+    missing_db_err: &str,
+    missing_session_err: &str,
     cwd: &str,
     session_id: &str,
-) -> Result<Vec<SessionHandoffMessage>, String> {
-    sqlite_message_candidates(db_path, cwd, session_id, 96)
+) -> Result<(Vec<SessionHandoffMessage>, bool), String> {
+    if dbs.is_empty() {
+        return Err(missing_db_err.into());
+    }
+    let mut last_err = None;
+    for db in dbs {
+        match sqlite_handoff_candidates_bounded(&db, cwd, session_id) {
+            Ok(result) => return Ok(result),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| missing_session_err.into()))
 }
 
 fn source_handoff_messages(
@@ -3876,18 +3949,21 @@ fn source_handoff_messages(
                 .collect::<Vec<_>>();
             (candidates, truncated)
         }
-        "opencode" => {
-            let db = find_opencode_db(home).ok_or_else(|| "找不到 OpenCode 会话库".to_string())?;
-            (sqlite_handoff_candidates(&db, cwd, session_id)?, false)
-        }
-        "mimo" => {
-            let db = find_mimo_db(home).ok_or_else(|| "找不到 MiMo Code 会话库".to_string())?;
-            (sqlite_handoff_candidates(&db, cwd, session_id)?, false)
-        }
-        "kilo" => (
-            sqlite_handoff_candidates(&find_kilo_db(home)?, cwd, session_id)?,
-            false,
-        ),
+        "opencode" => sqlite_handoff_from_dbs(
+            existing_opencode_dbs(home),
+            "找不到 OpenCode 会话库",
+            "找不到这个 OpenCode 会话",
+            cwd,
+            session_id,
+        )?,
+        "mimo" => sqlite_handoff_from_dbs(
+            existing_mimo_dbs(home),
+            "找不到 MiMo Code 会话库",
+            "找不到这个 MiMo Code 会话",
+            cwd,
+            session_id,
+        )?,
+        "kilo" => sqlite_handoff_candidates_bounded(&find_kilo_db(home)?, cwd, session_id)?,
         _ => return Err("还不支持从这个工具交接会话".into()),
     };
     Ok(limit_handoff_messages(candidates, source_truncated))
@@ -3957,12 +4033,7 @@ pub fn preview_project_session_with_home(
                 preview_body(&collect_codex_preview_parts(&buf)),
             ))
         }
-        "opencode" => preview_sqlite_session(
-            &find_opencode_db(home).ok_or("找不到 OpenCode 会话库")?,
-            "opencode",
-            &cwd,
-            session_id,
-        ),
+        "opencode" => preview_opencode(home, &cwd, session_id),
         "kilo" => preview_sqlite_session(&find_kilo_db(home)?, "kilo", &cwd, session_id),
         "mimo" => preview_mimo(home, &cwd, session_id),
         "agy" => preview_agy(home, &cwd, session_id),
@@ -4003,12 +4074,7 @@ pub fn delete_project_session_with_home(
             let path = find_codex_session_path(home, &cwd, session_id)?;
             fs::remove_file(path).map_err(|error| error.to_string())
         }
-        "opencode" => delete_sqlite_session(
-            &find_opencode_db(home).ok_or("找不到 OpenCode 会话库")?,
-            "opencode",
-            &cwd,
-            session_id,
-        ),
+        "opencode" => delete_opencode(home, &cwd, session_id),
         "kilo" => delete_sqlite_session(&find_kilo_db(home)?, "kilo", &cwd, session_id),
         "mimo" => delete_mimo(home, &cwd, session_id),
         "agy" => delete_agy(home, &cwd, session_id),
@@ -6226,5 +6292,108 @@ mod tests {
         assert_eq!(msgs_left, 0, "v2 消息表应级联删除");
         assert_eq!(parts_left, 0, "v2 部件表应级联删除");
         assert_eq!(other_left, 1, "其他项目会话不得被删");
+    }
+
+    #[test]
+    fn claude_and_qwen_preview_survive_multibyte_utf8_boundary() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/utf8-case";
+        // 构造恰好跨越 128 KiB 读取边界的多字节中文 JSONL，确保不再因 read_to_string 触发 InvalidData 丢弃会话。
+        let big_chinese = "中".repeat(50_000); // 150,000 bytes > PREVIEW_FILE_READ_LIMIT (131,072)
+
+        let claude_dir = home.join(".claude/projects/-Users-lucky-git-utf8-case");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let claude_file = claude_dir.join("ses-utf8.jsonl");
+        let claude_line1 = serde_json::json!({
+            "type": "user",
+            "cwd": cwd,
+            "sessionId": "ses-utf8",
+            "message": { "role": "user", "content": "排查中文截断问题" }
+        });
+        let claude_line2 = serde_json::json!({
+            "type": "assistant",
+            "cwd": cwd,
+            "sessionId": "ses-utf8",
+            "message": { "role": "assistant", "content": big_chinese }
+        });
+        fs::write(&claude_file, format!("{claude_line1}\n{claude_line2}\n")).unwrap();
+
+        let qwen_dir = home.join(".qwen/projects/-Users-lucky-git-utf8-case/chats");
+        fs::create_dir_all(&qwen_dir).unwrap();
+        let qwen_file = qwen_dir.join("qwen-utf8.jsonl");
+        let qwen_line1 = serde_json::json!({
+            "type": "user",
+            "cwd": cwd,
+            "sessionId": "qwen-utf8",
+            "message": { "role": "user", "parts": [{ "text": "千问中文首条消息" }] }
+        });
+        let qwen_line2 = serde_json::json!({
+            "type": "assistant",
+            "cwd": cwd,
+            "sessionId": "qwen-utf8",
+            "message": { "role": "model", "parts": [{ "text": big_chinese }] }
+        });
+        fs::write(&qwen_file, format!("{qwen_line1}\n{qwen_line2}\n")).unwrap();
+
+        let history = list_project_history_with_home(cwd, &home);
+        let claude = history
+            .groups
+            .iter()
+            .find(|g| g.tool == "claude")
+            .expect("claude group");
+        assert_eq!(claude.sessions[0].id, "ses-utf8");
+        assert!(claude.sessions[0].title.contains("排查中文截断问题"));
+
+        let qwen = history
+            .groups
+            .iter()
+            .find(|g| g.tool == "qwen")
+            .expect("qwen group");
+        assert_eq!(qwen.sessions[0].id, "qwen-utf8");
+        assert!(qwen.sessions[0].title.contains("千问中文首条消息"));
+    }
+
+    #[test]
+    fn mimo_null_title_preview_and_sqlite_handoff_truncated_flag() {
+        let (_root, home) = temp_home();
+        let cwd = "/Users/lucky/git/mimo-case";
+        let db_dir = home.join(".local/share/mimocode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("mimocode.db");
+        let connection = create_opencode_v2_db(&db);
+        connection
+            .execute(
+                "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_archived)
+                 VALUES ('mimo_null_title', 'p1', NULL, 's1', ?1, NULL, '2', 10, 500, NULL)",
+                [cwd],
+            )
+            .unwrap();
+        for i in 1..=(HANDOFF_MESSAGE_LIMIT as i64 + 6) {
+            let role = if i % 2 == 1 { "user" } else { "assistant" };
+            let data = if role == "user" {
+                serde_json::json!({ "text": format!("问题 {i}") }).to_string()
+            } else {
+                serde_json::json!({ "content": [{ "type": "text", "text": format!("回答 {i}") }] })
+                    .to_string()
+            };
+            connection
+                .execute(
+                    "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                     VALUES (?1, 'mimo_null_title', ?2, ?3, ?4, ?4, ?5)",
+                    rusqlite::params![format!("m{i}"), role, i, 10 + i, data],
+                )
+                .unwrap();
+        }
+        drop(connection);
+
+        let preview =
+            preview_project_session_with_home(cwd, "mimo", "mimo_null_title", &home).unwrap();
+        assert_eq!(preview.id, "mimo_null_title");
+        assert!(!preview.title.is_empty());
+
+        let handoff =
+            preview_session_handoff_with_home(cwd, "mimo", "mimo_null_title", &home).unwrap();
+        assert_eq!(handoff.messages.len(), HANDOFF_MESSAGE_LIMIT);
+        assert!(handoff.truncated, "超过消息上限时必须保留 truncated=true");
     }
 }

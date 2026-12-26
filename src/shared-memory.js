@@ -133,7 +133,14 @@ export function installSharedMemory({document,invoke,confirm,notify,onFloating})
   }
   ui.open?.addEventListener('click',()=>void open());
   ui.close?.addEventListener('click',()=>void close());
-  ui.overlay?.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();void close();}});
+  const onEscape=event=>{
+    if(event.key!=='Escape'||event.defaultPrevented||!editing)return;
+    if(document.getElementById?.('confirm-overlay')?.classList?.contains?.('active'))return;
+    event.preventDefault();
+    void close();
+  };
+  if(typeof document.addEventListener==='function')document.addEventListener('keydown',onEscape);
+  else ui.overlay?.addEventListener('keydown',onEscape);
   ui.files?.addEventListener('change',async()=>{const name=ui.files.value;if(!name)return;if(!await leave()){ui.files.value=loadedName;return;}await readName(name);});
   ui.reload?.addEventListener('click',async()=>{if(await leave())await refresh(loadedName||undefined);});
   ui.fresh?.addEventListener('click',async()=>{if(!await leave())return;revision++;loadedName='';expected=null;ui.name.value='';ui.content.value='';initialName='';initialText='';ui.files.value='';ui.backups.replaceChildren();addOption(ui.backups,'','选择历史版本');controls();ui.name.focus();message('使用 MEMORY.md、主题名.md 或 inbox/待整理.md。inbox 内容不会自动发给模型。');});
@@ -141,14 +148,14 @@ export function installSharedMemory({document,invoke,confirm,notify,onFloating})
   ui.restore?.addEventListener('click',async()=>{
     if(!ui.backups.value||busy||!await leave())return;const token=++revision;busy=true;controls();
     try{const doc=await invoke('shared_memory_read_backup',{projectId:editing.id,name:loadedName,backupId:ui.backups.value});if(token!==revision)return;ui.content.value=doc.content||'';message('历史版本已载入草稿；点击“确认保存”才会恢复，当前版本会另留备份。');}
-    catch(error){message(error?.message||String(error));}finally{busy=false;controls();}
+    catch(error){message(error?.message||String(error),true);}finally{busy=false;controls();}
   });
   ui.enabled?.addEventListener('change',async()=>{
     const enabled=ui.enabled.checked;if(!await leave()){ui.enabled.checked=!enabled;return;}
     const allowed=await confirm({title:enabled?'启用项目共享记忆':'关闭项目共享记忆',message:enabled?'相关记忆会随请求发送给当前 CLI 对应的模型服务。请勿存放密码、令牌或未经允许共享的资料。启用会关联 .memory 并更新项目中的记忆指引。':'后续请求不再附加共享记忆，也会解除开发模式的关联。文件不会删除；已进入 CLI 历史的内容无法撤回。',confirmText:enabled?'启用':'关闭'});
     if(!allowed){ui.enabled.checked=!enabled;return;}busy=true;controls();
     try{await invoke('shared_memory_set_enabled',{projectId:editing.id,enabled});receipts.delete(editing.id);await refresh();sidebar();}
-    catch(error){ui.enabled.checked=!enabled;message(error?.message||String(error));}
+    catch(error){ui.enabled.checked=!enabled;message(error?.message||String(error),true);}
     finally{busy=false;controls();}
   });
   ui.save?.addEventListener('click',async()=>{
@@ -156,7 +163,7 @@ export function installSharedMemory({document,invoke,confirm,notify,onFloating})
     if(!await confirm({title:'保存项目共享记忆',message:`确认将 ${name||'此文件'} 保存为当前项目的共享资料？其他 CLI 后续可能读取；旧版本会备份。`,confirmText:'确认保存'}))return;
     busy=true;controls();
     try{await invoke('shared_memory_save',{projectId:editing.id,name,content,expected});loadedName=name;expected=content;initialName=name;initialText=content;await refresh(name);message('已保存。下次发送会按最新索引和专题重新读取。');}
-    catch(error){message(error?.message||String(error));}
+    catch(error){message(error?.message||String(error),true);}
     finally{busy=false;controls();}
   });
   sidebar();
