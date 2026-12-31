@@ -103,6 +103,7 @@ import {
   popClosedTab,
   pushClosedTab,
 } from './terminal-tabs-enhancements.js';
+import { installTerminalScrollbarSync } from './terminal-scrollbar-sync.js';
 import { createProjectVideoPreview } from './video-preview.js';
 import { createTerminalInputBuffer } from './terminal-input-buffer.js';
 import { scrollOffsetForActiveTab, terminalTabsOverflowState, visibleTerminalTabIds } from './terminal-tabs-utils.js';
@@ -5743,6 +5744,7 @@ function syncVisibleSessionWebgl({ forceClearAtlas = false } = {}) {
   // 先释放隐藏标签的 WebGL，再给新可见标签挂载，保证峰值上下文数严格不超过可见窗格数。
   detach.forEach(id => detachSessionWebgl(sessions.get(id)));
   attach.forEach(id => attachSessionWebgl(sessions.get(id)));
+  desired.forEach(id => sessions.get(id)?.scrollbarSync?.sync());
   if (forceClearAtlas) {
     desired.forEach(id => {
       const s = sessions.get(id);
@@ -7699,6 +7701,7 @@ function fitSession(id, { forceResize = false } = {}) {
   if (!s) return;
   try {
     s.fit.fit();
+    s.scrollbarSync?.sync();
     queueTerminalResize(id, s, forceResize);
   } catch (e) {}
 }
@@ -7743,6 +7746,7 @@ function activateSession(id, force = false, onActivated = null) {
   renderWorkspaceProjectTree();
   requestAnimationFrame(() => {
     fitSession(id);
+    s.scrollbarSync?.sync();
     if (id === activeSession && $('terminal-switcher-panel').hidden) s.term.focus();
   });
   clearAttention(id);
@@ -7868,6 +7872,7 @@ function finalizeSessionClose(id) {
   const historyCwd = invalidateTerminalProjectSessionHistory(session);
   if (activeSession === id) closePreview(true);
   if (session.resizeTimer) clearTimeout(session.resizeTimer);
+  session.scrollbarSync?.dispose();
   detachSessionWebgl(session);
   try { session.term.dispose(); } catch (_) {}
   session.tabEl.remove();
@@ -8013,6 +8018,7 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
   const fit = new window.FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(terminalHostEl);
+  const scrollbarSync = installTerminalScrollbarSync(term);
   // WebGL 渲染器：默认 DOM 渲染器在触控板滚动时选区会糊成一大块（ghosting），
   // 改用 GPU 渲染正确重绘选区/滚动；挂载与上下文丢失恢复见 attachSessionWebgl。
   // 图片主题的 xterm 必须走 DOM 渲染——xterm WebGL 画布是像素级不透明，背景透不上来。
@@ -8034,7 +8040,7 @@ async function createSession({ cwd = '', name = '', autoCmd = '', restoreEntry =
   });
   const session = {
     id,
-    term, fit, tabEl, bodyEl, webgl: null, webglReattachTimer: null, contextLosses: 0, name: label, status: 'running', cwd, tool: autoCmd,
+    term, fit, scrollbarSync, tabEl, bodyEl, webgl: null, webglReattachTimer: null, contextLosses: 0, name: label, status: 'running', cwd, tool: autoCmd,
     inputBuffer, lastInputAccepted: false, fullAccess,
     readyPromise, resolveReady,
     paneHeadEl,
